@@ -86,7 +86,7 @@ def conferir_arvore(raiz: Path, termos: list[str]) -> list[Achado]:
 
 def conferir_commits(raiz: Path, intervalo: str, termos: list[str]) -> list[Achado]:
     achados = []
-    saida = git.rodar(raiz, "log", "--format=%H%x1f%B%x1e", *git.revisoes(intervalo), "--")
+    saida = git.rodar(raiz, "log", "--format=%H%x1f%B%x1e", *git.revisoes(intervalo, raiz), "--")
     for bloco in saida.split("\x1e"):
         bloco = bloco.lstrip("\n")
         if not bloco:

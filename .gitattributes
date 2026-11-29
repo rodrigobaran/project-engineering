@@ -1,0 +1,5 @@
+# Texto sempre com LF no repositório e no checkout, inclusive no Windows com core.autocrlf=true.
+# Sem isso, o clone no Windows sai com CRLF e os arquivos copiados para .fabrica/ também.
+* text=auto eol=lf
+# CSV guarda CRLF de propósito (RFC 4180): os bytes ficam como estão.
+*.csv -text

@@ -182,6 +182,41 @@ class TestRepositorioReal(unittest.TestCase):
         codigo, saida = self.rodar("termos", str(self.raiz), env={"TERMOS_PROIBIDOS": "inexistente\n"})
         self.assertEqual(codigo, 0, saida)
 
+    # Push forçado: o `before` do evento é um commit que saiu do histórico e não vem no checkout.
+    BASE_QUE_SUMIU = "1" * 40
+
+    def test_revisoes_com_raiz_so_alarga_quando_a_base_nao_existe(self):
+        self.assertEqual(git.revisoes(f"{self.base}..HEAD", self.raiz), [f"{self.base}..HEAD"])
+        with redirect_stderr(StringIO()) as erro:
+            self.assertEqual(git.revisoes(f"{self.BASE_QUE_SUMIU}..HEAD", self.raiz), ["HEAD"])
+        self.assertIn("não existe", erro.getvalue())
+
+    def test_clone_raso_com_base_ausente_falha_em_vez_de_conferir_menos(self):
+        (self.raiz / "a.txt").write_text("a\n", encoding="utf-8")
+        _git(self.raiz, "add", "a.txt")
+        _git(self.raiz, "commit", "-q", "-m", "feat: a")
+        raso = Path(self.tmp.name + "-raso")
+        subprocess.run(["git", "clone", "-q", "--depth", "1", self.raiz.as_uri(), str(raso)],
+                       check=True, capture_output=True)
+        self.addCleanup(shutil.rmtree, raso, ignore_errors=True)
+        with self.assertRaisesRegex(git.ErroGit, "raso"):
+            git.revisoes(f"{self.base}..HEAD", raso)
+
+    def test_push_forcado_autoria_confere_todo_o_historico(self):
+        _git(self.raiz, "commit", "-q", "--allow-empty", "-m",
+             "feat: b\n\nCo-Authored-By: Agente <agente@exemplo.invalid>")
+        codigo, saida = self.rodar("autoria", str(self.raiz), "--intervalo", f"{self.BASE_QUE_SUMIU}..HEAD",
+                                   "--pessoa", PESSOA)
+        self.assertEqual(codigo, 1, saida)
+        self.assertIn("Co-Authored-By", saida)
+
+    def test_push_forcado_termos_confere_as_mensagens(self):
+        _git(self.raiz, "commit", "-q", "--allow-empty", "-m", "chore: fala da Sigiloso Ltda")
+        codigo, saida = self.rodar("termos", str(self.raiz), "--intervalo", f"{self.BASE_QUE_SUMIU}..HEAD",
+                                   env={"TERMOS_PROIBIDOS": "sigiloso\n"})
+        self.assertEqual(codigo, 1, saida)
+        self.assertIn("mensagem do commit", saida)
+
 
 if __name__ == "__main__":
     unittest.main()

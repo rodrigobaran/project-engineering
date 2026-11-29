@@ -38,7 +38,12 @@ class Deriva:
 
 
 def _sha256(caminho: Path) -> str:
-    return hashlib.sha256(caminho.read_bytes()).hexdigest()
+    """sha256 com o fim de linha normalizado para LF, como em `espelho.hash_fonte`.
+
+    Um clone no Windows com `core.autocrlf=true` traz CRLF; o checkout da CI traz LF. O mesmo arquivo
+    precisa dar o mesmo hash nos dois, senão `conferir` acusa deriva que não existe.
+    """
+    return hashlib.sha256(caminho.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
 def sha_da_fabrica(fabrica: Path = RAIZ_FABRICA) -> str:
@@ -92,7 +97,9 @@ def sincronizar(destino: Path, sha: str | None = None, fabrica: Path = RAIZ_FABR
         "camada": p.camada,
         "arquivos": {rel: _sha256(pasta / rel) for rel in sorted(mapa)},
     }
-    (pasta / VERSAO).write_text(json.dumps(manifesto, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    # newline="\n": no Windows, write_text gravaria CRLF no próprio manifesto.
+    (pasta / VERSAO).write_text(json.dumps(manifesto, indent=2, ensure_ascii=False) + "\n", encoding="utf-8",
+                                newline="\n")
     return sorted(mapa)
 
 

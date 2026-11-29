@@ -45,7 +45,7 @@ class Violacao:
 
 def ler_commits(raiz: Path, intervalo: str) -> list[Commit]:
     formato = _SEP_CAMPO.join(("%H", "%an", "%ae", "%cn", "%ce", "%B")) + _SEP_COMMIT
-    saida = git.rodar(raiz, "log", f"--format={formato}", *git.revisoes(intervalo), "--")
+    saida = git.rodar(raiz, "log", f"--format={formato}", *git.revisoes(intervalo, raiz), "--")
     commits = []
     for bloco in saida.split(_SEP_COMMIT):
         bloco = bloco.lstrip("\n")

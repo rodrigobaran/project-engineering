@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 _SHA_NULO = re.compile(r"0{40}|0{64}")
@@ -21,10 +22,18 @@ def rodar(raiz: Path, *args: str) -> str:
     return r.stdout
 
 
-def revisoes(intervalo: str) -> list[str]:
+def existe_commit(raiz: Path, revisao: str) -> bool:
+    r = subprocess.run(["git", "-C", str(raiz), "cat-file", "-e", f"{revisao}^{{commit}}"],
+                       capture_output=True, check=False)
+    return r.returncode == 0
+
+
+def revisoes(intervalo: str, raiz: Path | None = None) -> list[str]:
     """Converte `BASE..HEAD` em argumentos de `git rev-list`/`git log`.
 
     No push que cria uma branch, o GitHub manda BASE = 000...0; nesse caso vale todo o histórico de HEAD.
+    Num push forçado, BASE é um commit que saiu do histórico e não vem no checkout. Com `raiz`, a base
+    que não existe ali também vale como todo o histórico de HEAD: o check confere mais, nunca menos.
     """
     if intervalo.startswith("-"):
         raise ErroGit(f"intervalo inválido: {intervalo!r}")
@@ -32,5 +41,13 @@ def revisoes(intervalo: str) -> list[str]:
     if not sep or not base or not topo or topo.startswith("."):
         raise ErroGit(f"intervalo precisa ser BASE..HEAD: {intervalo!r}")
     if _SHA_NULO.fullmatch(base):
+        return [topo]
+    if raiz is not None and not existe_commit(raiz, base):
+        # Num clone raso, a base também "não existe", mas o histórico de HEAD está cortado: alargar
+        # conferiria menos commits, não mais. Aí o certo é falhar e pedir o histórico inteiro.
+        if rodar(raiz, "rev-parse", "--is-shallow-repository").strip() == "true":
+            raise ErroGit(f"a base {base} não está neste clone raso; faça o checkout com fetch-depth: 0")
+        print(f"aviso: a base {base} não existe neste repositório (push forçado?); "
+              f"conferindo todo o histórico de {topo}", file=sys.stderr)
         return [topo]
     return [f"{base}..{topo}"]

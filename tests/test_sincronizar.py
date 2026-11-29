@@ -89,6 +89,25 @@ class TestConferir(Base):
         (self.pasta / "versao").unlink()
         self.assertEqual(main(["conferir", str(self.proj)]), 2)
 
+    def test_versao_gravado_com_lf(self):
+        self.assertNotIn(b"\r\n", (self.pasta / "versao").read_bytes())
+
+    def test_fim_de_linha_crlf_nao_e_deriva(self):
+        """Clone no Windows (CRLF) e checkout da CI (LF): a conferência tem de dar o mesmo resultado."""
+        mudados = 0
+        for fim in (b"\n", b"\r\n"):
+            for caminho in self.pasta.rglob("*"):
+                if not caminho.is_file() or caminho.name in ("versao", "projeto.toml"):
+                    continue
+                antes = caminho.read_bytes()
+                depois = antes.replace(b"\r\n", b"\n").replace(b"\n", fim)
+                if depois != antes:
+                    mudados += 1
+                caminho.write_bytes(depois)
+            self.assertTrue(s.conferir(self.proj).limpa, f"deriva com fim de linha {fim!r}")
+            self.assertEqual(main(["conferir", str(self.proj)]), 0)
+        self.assertGreater(mudados, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
