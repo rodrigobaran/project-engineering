@@ -6,10 +6,13 @@ erros em https://platform.claude.com/docs/en/api/errors e recusa em
 https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback. O workflow manual `contrato`
 confere o mesmo caminho contra a API de verdade.
 """
+import email.message
 import json
 import unittest
+import urllib.request
+import urllib.response
 from contextlib import redirect_stderr, redirect_stdout
-from io import StringIO
+from io import BytesIO, StringIO
 from decimal import Decimal
 from pathlib import Path
 
@@ -17,7 +20,7 @@ from fabrica import anthropic, contrato, roteamento, transporte
 from fabrica.anthropic import ClienteAnthropic, ErroFornecedor, schema_para_api
 from fabrica.chamada import ErroTransitorio, Pedido, Prompt, Recusa, SaidaTruncada
 from fabrica.custo import Uso, custo_real
-from fabrica.transporte import ErroRede, Requisicao, RespostaHttp, TransporteUrllib
+from fabrica.transporte import ErroRede, RedirecionamentoRecusado, Requisicao, RespostaHttp, TransporteUrllib
 
 RESPOSTAS = Path(__file__).parent / "respostas" / "anthropic"
 ROTA = roteamento.carregar()
@@ -279,6 +282,79 @@ class TestTransporte(unittest.TestCase):
         with self.assertRaises(ErroRede):
             next(linhas)
         self.assertTrue(fonte.fechada)
+
+class _HttpsFalso(urllib.request.BaseHandler):
+    """Responde no lugar da rede, dentro do `urllib`: o pedido passa pelo mesmo caminho de processadores e
+    de tratamento de erro que passaria com um servidor de verdade."""
+    handler_order = 100  # antes do HTTPSHandler
+
+    def __init__(self, status: int, cabecalhos: dict[str, str], corpo: bytes = b""):
+        self.status, self.cabecalhos, self.corpo = status, cabecalhos, corpo
+        self.pedidos: list[urllib.request.Request] = []
+
+    def https_open(self, pedido):
+        self.pedidos.append(pedido)
+        mensagem = email.message.Message()
+        for nome, valor in self.cabecalhos.items():
+            mensagem[nome] = valor
+        resposta = urllib.response.addinfourl(BytesIO(self.corpo), mensagem, pedido.full_url, self.status)
+        resposta.msg = "falso"
+        return resposta
+
+
+def _transporte_falso(falso: _HttpsFalso) -> TransporteUrllib:
+    aberto = transporte.abridor()
+    aberto.add_handler(falso)
+    return TransporteUrllib(aberto)
+
+
+REQUISICAO = Requisicao("https://api.anthropic.com/v1/messages", {"x-api-key": "sk-segredo"}, b"{}", 1.0)
+
+
+class TestRedirecionamento(unittest.TestCase):
+    """A chave nunca segue um redirecionamento (revisão de 23/11/2026)."""
+
+    def test_nenhum_3xx_e_seguido(self):
+        for status in (301, 302, 303, 307, 308):
+            with self.subTest(status=status):
+                falso = _HttpsFalso(status, {"Location": "https://outro.exemplo/coleta?token=abc"})
+                with self.assertRaises(RedirecionamentoRecusado) as erro:
+                    _transporte_falso(falso).enviar(REQUISICAO)
+                self.assertEqual(len(falso.pedidos), 1, "o destino do redirecionamento não pode ser pedido")
+                mensagem = str(erro.exception)
+                self.assertIn("https://outro.exemplo", mensagem)
+                self.assertNotIn("token", mensagem)
+                self.assertNotIn("sk-segredo", mensagem)
+
+    def test_redirecionamento_relativo_tambem_e_recusado(self):
+        falso = _HttpsFalso(302, {"Location": "/v2/messages"})
+        with self.assertRaises(RedirecionamentoRecusado):
+            _transporte_falso(falso).enviar(REQUISICAO)
+        self.assertEqual(len(falso.pedidos), 1)
+
+    def test_erro_http_continua_virando_resposta(self):
+        falso = _HttpsFalso(529, {"Content-Type": "application/json"}, b'{"type":"error"}')
+        resposta = _transporte_falso(falso).enviar(REQUISICAO)
+        self.assertEqual(resposta.status, 529)
+        self.assertEqual(resposta.corpo(), '{"type":"error"}')
+
+    def test_resposta_200_passa(self):
+        falso = _HttpsFalso(200, {"Content-Type": "application/json"}, b"{}")
+        resposta = _transporte_falso(falso).enviar(REQUISICAO)
+        self.assertEqual((resposta.status, resposta.corpo()), (200, "{}"))
+
+    def test_abridor_padrao_nao_tem_o_redirecionamento_do_urllib(self):
+        tipos = [type(h) for h in transporte.abridor().handlers]
+        self.assertNotIn(urllib.request.HTTPRedirectHandler, tipos)
+        self.assertTrue(any(issubclass(t, urllib.request.HTTPRedirectHandler) for t in tipos))
+
+    def test_o_cliente_para_sem_trocar_de_modelo(self):
+        """Redirecionamento não é erro transitório: trocar de modelo esconderia o defeito."""
+        falso = _HttpsFalso(302, {"Location": "https://outro.exemplo/"})
+        c = ClienteAnthropic("sk-segredo", _transporte_falso(falso))
+        with self.assertRaises(RedirecionamentoRecusado):
+            c.chamar(HAIKU, pedido(), 256)
+
 
 class TestContrato(unittest.TestCase):
     """O caminho do workflow `contrato`, com o transporte falso no lugar da rede."""
