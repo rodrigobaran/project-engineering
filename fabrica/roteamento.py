@@ -340,10 +340,9 @@ def _motivo(r: Roteamento, papel: Papel, modelo: Modelo, tarefa: Tarefa) -> str 
     """Por que este modelo não pode atender esta chamada; None quando pode."""
     if modelo.preco is None:
         return "sem preço declarado: o teto de custo não teria como valer"
-    hoje = tarefa.hoje or _hoje()
-    if modelo.preco.valido_ate is not None and hoje > modelo.preco.valido_ate:
-        return (f"preço válido só até {modelo.preco.valido_ate.isoformat()}: o teto usaria um preço que já não é "
-                "o cobrado")
+    vencido = preco_vencido(modelo, tarefa.hoje or _hoje())
+    if vencido is not None:
+        return vencido
     if modelo.contexto is None:
         return "sem contexto declarado"
     if papel.revisor and modelo.fornecedor == tarefa.fornecedor_autor:
@@ -351,6 +350,14 @@ def _motivo(r: Roteamento, papel: Papel, modelo: Modelo, tarefa: Tarefa) -> str 
     if tarefa.dado_pessoal_cliente and modelo.sem_retencao_zero:
         return "exige retenção de dados, e o projeto tem dado pessoal de cliente"
     return excede_contexto(r, modelo, tarefa.tokens_entrada)
+
+
+def preco_vencido(modelo: Modelo, hoje: date) -> str | None:
+    """O motivo quando o preço declarado já passou do último dia (`hoje` é o dia UTC); None quando vale."""
+    if modelo.preco is not None and modelo.preco.valido_ate is not None and hoje > modelo.preco.valido_ate:
+        return (f"preço válido só até {modelo.preco.valido_ate.isoformat()}: o teto usaria um preço que já não é "
+                "o cobrado")
+    return None
 
 
 def excede_contexto(r: Roteamento, modelo: Modelo, tokens_entrada: int) -> str | None:

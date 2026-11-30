@@ -2,14 +2,14 @@
 import tempfile
 import unittest
 from contextlib import redirect_stdout
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 from io import StringIO
 from pathlib import Path
 
 from fabrica import chamada, roteamento
 from fabrica.__main__ import main
-from fabrica.chamada import Pedido, PrecisaHumano, Resposta
+from fabrica.chamada import ErroTransitorio, Pedido, PrecisaHumano, Resposta
 from fabrica.custo import Livro, Tetos, Uso
 from fabrica.roteamento import ErroRoteamento, Tarefa, escolher, papel_de_revisao, precos_para_conferir
 from tests.test_orquestrador import CONFERIDO, ClienteFalso
@@ -93,6 +93,22 @@ def modelo_com_preco(extra: str) -> str:
 
 PAPEL = '[papeis.p]\ncandidatos = ["a"]\n'
 VALIDO = 'fonte = "https://exemplo.invalid/precos"\nconferido_em = 2026-11-20\nvalido_ate = 2026-11-30\n'
+SUBSTITUTO = (f'[modelos.b]\nfornecedor = "anthropic"\nid = "b"\ncontexto = 100000\n'
+              f'preco = {{ entrada = 1, saida = 2, {CONFERIDO} }}\n')
+OK = Resposta({"ok": True}, Uso(10, 10))
+
+
+class Relogio:
+    """Relógio de teste que anda quando o orquestrador espera."""
+
+    def __init__(self, inicio: datetime):
+        self.instante = inicio
+
+    def agora(self) -> datetime:
+        return self.instante
+
+    def dormir(self, segundos: float) -> None:
+        self.instante += timedelta(seconds=segundos)
 
 
 class TestValidadeDosPrecos(unittest.TestCase):
@@ -128,7 +144,38 @@ class TestValidadeDosPrecos(unittest.TestCase):
             with self.assertRaises(PrecisaHumano):
                 chamada.chamar(pedido, r, cliente, livro, Tetos(Decimal(5), Decimal(20)), agora=lambda: depois,
                                dormir=lambda _: None, relogio=lambda: 0.0)
-            self.assertEqual(cliente.chamadas, [])
+            self.assertEqual((cliente.contados, cliente.chamadas), ([], []))
+
+    def chamar_com_relogio(self, relogio: "Relogio", cliente: ClienteFalso):
+        r = roteamento.ler(CABECALHO + modelo_com_preco(VALIDO) + SUBSTITUTO + '[papeis.p]\ncandidatos = ["a", "b"]\n')
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        livro = Livro(Path(tmp.name) / "custo.jsonl")
+        pedido = Pedido(tarefa="t", papel="p", sha="s", tokens_entrada=1000, max_saida=100, conteudo="x")
+        resultado = chamada.chamar(pedido, r, cliente, livro, Tetos(Decimal(5), Decimal(20)), agora=relogio.agora,
+                                   dormir=relogio.dormir, relogio=lambda: 0.0)
+        return resultado, livro
+
+    def test_meia_noite_durante_a_espera_do_429_troca_para_o_substituto(self):
+        relogio = Relogio(datetime(2026, 11, 30, 23, 59, 58, tzinfo=UTC))
+        cliente = ClienteFalso({"a": [ErroTransitorio("429", retry_after=5), OK], "b": [OK]})
+        resultado, livro = self.chamar_com_relogio(relogio, cliente)
+        self.assertEqual(resultado.modelo.chave, "b")
+        self.assertEqual([m for m, _ in cliente.chamadas], ["a", "b"])  # a segunda tentativa no "a" não sai
+        troca = [x for x in livro.registros() if x.resultado == "troca"][0]
+        self.assertIn("válido só até 2026-11-30", troca.detalhe)
+
+    def test_relogio_em_outro_fuso_usa_o_dia_utc(self):
+        # 22h de 30/11 em UTC-3 já é 1/12 em UTC: o preço do "a" venceu.
+        relogio = Relogio(datetime(2026, 11, 30, 22, 0, tzinfo=timezone(timedelta(hours=-3))))
+        cliente = ClienteFalso({"a": [OK], "b": [OK]})
+        resultado, livro = self.chamar_com_relogio(relogio, cliente)
+        self.assertEqual((resultado.modelo.chave, cliente.contados), ("b", ["b"]))
+        self.assertTrue(all(x.em.endswith("+00:00") for x in livro.registros()), "o livro grava em UTC")
+
+    def test_relogio_sem_fuso_e_erro(self):
+        with self.assertRaises(ValueError):
+            self.chamar_com_relogio(Relogio(datetime(2026, 11, 30, 12, 0)), ClienteFalso({"a": [OK], "b": [OK]}))
 
     def test_avisos_de_preco(self):
         r = roteamento.ler(CABECALHO + modelo_com_preco(VALIDO) + PAPEL)
