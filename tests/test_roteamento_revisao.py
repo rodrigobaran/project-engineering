@@ -165,6 +165,48 @@ class TestValidadeDosPrecos(unittest.TestCase):
         troca = [x for x in livro.registros() if x.resultado == "troca"][0]
         self.assertIn("válido só até 2026-11-30", troca.detalhe)
 
+    def test_meia_noite_durante_a_contagem_nao_chama_o_modelo_vencido(self):
+        relogio = Relogio(datetime(2026, 11, 30, 23, 59, 59, tzinfo=UTC))
+
+        class ContagemLenta(ClienteFalso):
+            def contar(self, modelo, pedido):
+                relogio.dormir(2)  # a contagem atravessa a meia-noite
+                return super().contar(modelo, pedido)
+
+        cliente = ContagemLenta({"a": [OK], "b": [OK]})
+        resultado, _ = self.chamar_com_relogio(relogio, cliente)
+        self.assertEqual((cliente.contados, [m for m, _ in cliente.chamadas]), (["a", "b"], ["b"]))
+        self.assertEqual(resultado.modelo.chave, "b")
+
+    def test_substituto_que_vence_durante_a_espera_tambem_sai(self):
+        # Os dois vencem em 30/11; o 429 do "a" leva a espera para depois da meia-noite.
+        outro = modelo_com_preco(VALIDO).replace("modelos.a", "modelos.b").replace('id = "a"', 'id = "b"')
+        r = roteamento.ler(CABECALHO + modelo_com_preco(VALIDO) + outro + '[papeis.p]\ncandidatos = ["a", "b"]\n')
+        relogio = Relogio(datetime(2026, 11, 30, 23, 59, 58, tzinfo=UTC))
+        cliente = ClienteFalso({"a": [ErroTransitorio("429", retry_after=5), OK], "b": [OK]})
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        pedido = Pedido(tarefa="t", papel="p", sha="s", tokens_entrada=1000, max_saida=100, conteudo="x")
+        with self.assertRaises(PrecisaHumano) as erro:
+            chamada.chamar(pedido, r, cliente, Livro(Path(tmp.name) / "c.jsonl"), Tetos(Decimal(5), Decimal(20)),
+                           agora=relogio.agora, dormir=relogio.dormir, relogio=lambda: 0.0)
+        self.assertEqual([m for m, _ in cliente.chamadas], ["a"])
+        self.assertTrue(any(m.startswith("b:") and "válido só até" in m for m in erro.exception.motivos))
+
+    def test_resposta_depois_da_meia_noite_paga_pela_tarifa_do_inicio(self):
+        relogio = Relogio(datetime(2026, 11, 30, 23, 59, 59, tzinfo=UTC))
+
+        class RespostaLenta(ClienteFalso):
+            def chamar(self, modelo, pedido, max_saida):
+                relogio.dormir(5)  # a resposta chega em 1/12
+                return super().chamar(modelo, pedido, max_saida)
+
+        resultado, livro = self.chamar_com_relogio(relogio, RespostaLenta({"a": [Resposta({"ok": True},
+                                                                                          Uso(1000, 100))]}))
+        # 1.000 de entrada a 1 + 100 de saída a 2, por milhão: o preço declarado, mesmo com a resposta em 1/12
+        self.assertEqual((resultado.modelo.chave, resultado.custo_usd), ("a", Decimal("0.001200")))
+        self.assertEqual(livro.registros()[-1].resultado, "ok")
+
     def test_relogio_em_outro_fuso_usa_o_dia_utc(self):
         # 22h de 30/11 em UTC-3 já é 1/12 em UTC: o preço do "a" venceu.
         relogio = Relogio(datetime(2026, 11, 30, 22, 0, tzinfo=timezone(timedelta(hours=-3))))
