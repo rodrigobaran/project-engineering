@@ -8,14 +8,17 @@ Uma falha de rede vira `ErroRede`. Ela pode acontecer depois de o pedido chegar 
 para saber se a chamada foi cobrada: o console do fornecedor é a fonte da verdade nesse caso.
 
 Redirecionamento não é seguido. O `urlopen` padrão segue 301, 302 e 303 e leva junto todo cabeçalho que não
-seja `content-*`, inclusive a chave da API, para o endereço que o servidor mandar. Aqui um 3xx vira
-`RedirecionamentoRecusado`, e a chamada para sem trocar de modelo.
+seja `content-*`, inclusive a chave da API, para o endereço que o servidor mandar. Aqui todo 3xx vira
+`RedirecionamentoRecusado`, antes de o `Location` ser lido, e a chamada para sem trocar de modelo. A mensagem
+não traz nada que o servidor mandou: nem o destino, nem o corpo.
+
+Um 3xx do proxy no CONNECT não chega aqui como redirecionamento: o `http.client` fecha o túnel, e isso vira
+`ErroRede`. Nada é seguido, e a chave não entra nos cabeçalhos do túnel.
 """
 from __future__ import annotations
 
 import http.client
 import urllib.error
-import urllib.parse
 import urllib.request
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -65,28 +68,42 @@ def _linhas(resposta) -> Iterator[str]:
         resposta.close()
 
 
+def _recusa(codigo: int) -> RedirecionamentoRecusado:
+    return RedirecionamentoRecusado(
+        f"HTTP {codigo}: redirecionamento não é seguido, porque levaria a chave da API junto")
+
+
 class _SemRedirecionamento(urllib.request.HTTPRedirectHandler):
-    """Recusa todo redirecionamento. A mensagem mostra só o esquema e o servidor do destino, nunca o caminho,
-    que pode trazer um token."""
+    """Recusa todo redirecionamento antes de ler o `Location`, que vem do servidor e pode trazer um token."""
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
+    def _recusar(self, req, fp, code, msg, headers):
         fp.close()
-        destino = urllib.parse.urlsplit(newurl)
-        raise RedirecionamentoRecusado(
-            f"HTTP {code} para {destino.scheme}://{destino.hostname}: redirecionamento não é seguido, "
-            "porque levaria a chave da API junto")
+        raise _recusa(code)
+
+    http_error_301 = http_error_302 = http_error_303 = http_error_307 = http_error_308 = _recusar
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # não é chamado; fica por garantia
+        fp.close()
+        raise _recusa(code)
 
 
-def abridor() -> urllib.request.OpenerDirector:
-    """O abridor padrão do `urllib` (proxy, HTTPS, erros), com o redirecionamento trocado pela recusa."""
-    return urllib.request.build_opener(_SemRedirecionamento)
+def abridor(*extras: urllib.request.BaseHandler) -> urllib.request.OpenerDirector:
+    """O abridor padrão do `urllib` (proxy, HTTPS, erros), com o redirecionamento trocado pela recusa.
+
+    `extras` serve aos testes, para pôr um HTTPS falso no lugar da rede. Um tratador de redirecionamento entre
+    eles é recusado: por aqui não há como montar um transporte que siga redirecionamento."""
+    for extra in extras:
+        classe = extra if isinstance(extra, type) else type(extra)
+        if issubclass(classe, urllib.request.HTTPRedirectHandler):
+            raise ValueError("o transporte não aceita tratador de redirecionamento")
+    return urllib.request.build_opener(_SemRedirecionamento, *extras)
 
 
 class TransporteUrllib:
     """POST com `urllib`. Respeita HTTPS_PROXY e os certificados do sistema, como o resto da biblioteca."""
 
-    def __init__(self, abridor_http: urllib.request.OpenerDirector | None = None):
-        self._abridor = abridor_http or abridor()
+    def __init__(self, *extras: urllib.request.BaseHandler):
+        self._abridor = abridor(*extras)
 
     def enviar(self, requisicao: Requisicao) -> RespostaHttp:
         if not requisicao.url.startswith("https://"):
@@ -99,5 +116,8 @@ class TransporteUrllib:
             resposta = e
         except (OSError, http.client.HTTPException) as e:  # URLError é OSError, e o tempo limite também
             raise ErroRede(f"{type(e).__name__}: {e}") from e
+        if 300 <= resposta.status < 400:  # 300, 304 e os outros que o tratador não cobre
+            resposta.close()
+            raise _recusa(resposta.status)
         cabecalhos = {k.lower(): v for k, v in resposta.headers.items()}
         return RespostaHttp(resposta.status, cabecalhos, _linhas(resposta))

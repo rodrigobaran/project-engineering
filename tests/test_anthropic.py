@@ -291,21 +291,18 @@ class _HttpsFalso(urllib.request.BaseHandler):
     def __init__(self, status: int, cabecalhos: dict[str, str], corpo: bytes = b""):
         self.status, self.cabecalhos, self.corpo = status, cabecalhos, corpo
         self.pedidos: list[urllib.request.Request] = []
+        self.fontes: list[BytesIO] = []
 
     def https_open(self, pedido):
         self.pedidos.append(pedido)
         mensagem = email.message.Message()
         for nome, valor in self.cabecalhos.items():
             mensagem[nome] = valor
-        resposta = urllib.response.addinfourl(BytesIO(self.corpo), mensagem, pedido.full_url, self.status)
+        fonte = BytesIO(self.corpo)
+        self.fontes.append(fonte)
+        resposta = urllib.response.addinfourl(fonte, mensagem, pedido.full_url, self.status)
         resposta.msg = "falso"
         return resposta
-
-
-def _transporte_falso(falso: _HttpsFalso) -> TransporteUrllib:
-    aberto = transporte.abridor()
-    aberto.add_handler(falso)
-    return TransporteUrllib(aberto)
 
 
 REQUISICAO = Requisicao("https://api.anthropic.com/v1/messages", {"x-api-key": "sk-segredo"}, b"{}", 1.0)
@@ -314,34 +311,48 @@ REQUISICAO = Requisicao("https://api.anthropic.com/v1/messages", {"x-api-key": "
 class TestRedirecionamento(unittest.TestCase):
     """A chave nunca segue um redirecionamento (revisão de 23/11/2026)."""
 
-    def test_nenhum_3xx_e_seguido(self):
-        for status in (301, 302, 303, 307, 308):
-            with self.subTest(status=status):
-                falso = _HttpsFalso(status, {"Location": "https://outro.exemplo/coleta?token=abc"})
-                with self.assertRaises(RedirecionamentoRecusado) as erro:
-                    _transporte_falso(falso).enviar(REQUISICAO)
-                self.assertEqual(len(falso.pedidos), 1, "o destino do redirecionamento não pode ser pedido")
-                mensagem = str(erro.exception)
-                self.assertIn("https://outro.exemplo", mensagem)
-                self.assertNotIn("token", mensagem)
-                self.assertNotIn("sk-segredo", mensagem)
+    def recusado(self, status: int, cabecalhos: dict[str, str]) -> str:
+        falso = _HttpsFalso(status, cabecalhos, b"corpo-do-servidor")
+        with self.assertRaises(RedirecionamentoRecusado) as erro:
+            TransporteUrllib(falso).enviar(REQUISICAO)
+        self.assertEqual(len(falso.pedidos), 1, "o destino do redirecionamento não pode ser pedido")
+        self.assertTrue(falso.fontes[0].closed, "a resposta recusada precisa ser fechada")
+        mensagem = str(erro.exception)
+        for proibido in ("sk-segredo", "outro.exemplo", "token", "corpo-do-servidor"):
+            self.assertNotIn(proibido, mensagem)
+        return mensagem
 
-    def test_redirecionamento_relativo_tambem_e_recusado(self):
-        falso = _HttpsFalso(302, {"Location": "/v2/messages"})
-        with self.assertRaises(RedirecionamentoRecusado):
-            _transporte_falso(falso).enviar(REQUISICAO)
-        self.assertEqual(len(falso.pedidos), 1)
+    def test_nenhum_3xx_e_seguido(self):
+        for status in (300, 301, 302, 303, 304, 305, 307, 308):
+            with self.subTest(status=status):
+                mensagem = self.recusado(status, {"Location": "https://outro.exemplo/coleta?token=abc"})
+                self.assertIn(f"HTTP {status}", mensagem)
+
+    def test_destinos_variados(self):
+        for destino in ("/v2/messages", "//outro.exemplo/x", "http://outro.exemplo/", "ftp://outro.exemplo/",
+                        "https://[token-secreto]/", "file:///etc/passwd"):
+            with self.subTest(destino=destino):
+                self.recusado(302, {"Location": destino})
+        with self.subTest(destino="sem Location"):
+            self.recusado(302, {})
+        with self.subTest(destino="URI"):
+            self.recusado(302, {"URI": "https://outro.exemplo/"})
 
     def test_erro_http_continua_virando_resposta(self):
         falso = _HttpsFalso(529, {"Content-Type": "application/json"}, b'{"type":"error"}')
-        resposta = _transporte_falso(falso).enviar(REQUISICAO)
-        self.assertEqual(resposta.status, 529)
-        self.assertEqual(resposta.corpo(), '{"type":"error"}')
+        resposta = TransporteUrllib(falso).enviar(REQUISICAO)
+        self.assertEqual((resposta.status, resposta.corpo()), (529, '{"type":"error"}'))
+        self.assertTrue(falso.fontes[0].closed)
 
     def test_resposta_200_passa(self):
         falso = _HttpsFalso(200, {"Content-Type": "application/json"}, b"{}")
-        resposta = _transporte_falso(falso).enviar(REQUISICAO)
+        resposta = TransporteUrllib(falso).enviar(REQUISICAO)
         self.assertEqual((resposta.status, resposta.corpo()), (200, "{}"))
+
+    def test_nao_aceita_tratador_de_redirecionamento(self):
+        for tratador in (urllib.request.HTTPRedirectHandler, urllib.request.HTTPRedirectHandler()):
+            with self.subTest(tratador=tratador), self.assertRaises(ValueError):
+                TransporteUrllib(tratador)
 
     def test_abridor_padrao_nao_tem_o_redirecionamento_do_urllib(self):
         tipos = [type(h) for h in transporte.abridor().handlers]
@@ -350,8 +361,7 @@ class TestRedirecionamento(unittest.TestCase):
 
     def test_o_cliente_para_sem_trocar_de_modelo(self):
         """Redirecionamento não é erro transitório: trocar de modelo esconderia o defeito."""
-        falso = _HttpsFalso(302, {"Location": "https://outro.exemplo/"})
-        c = ClienteAnthropic("sk-segredo", _transporte_falso(falso))
+        c = ClienteAnthropic("sk-segredo", TransporteUrllib(_HttpsFalso(302, {"Location": "https://outro.exemplo/"})))
         with self.assertRaises(RedirecionamentoRecusado):
             c.chamar(HAIKU, pedido(), 256)
 
