@@ -359,6 +359,12 @@ class TestRedirecionamento(unittest.TestCase):
         self.assertNotIn(urllib.request.HTTPRedirectHandler, tipos)
         self.assertTrue(any(issubclass(t, urllib.request.HTTPRedirectHandler) for t in tipos))
 
+    def test_redirecionamento_na_contagem(self):
+        falso = _HttpsFalso(302, {"Location": "https://outro.exemplo/"})
+        with self.assertRaises(RedirecionamentoRecusado):
+            ClienteAnthropic("sk-segredo", TransporteUrllib(falso)).contar(HAIKU, pedido())
+        self.assertEqual([r.full_url.rsplit("/", 1)[-1] for r in falso.pedidos], ["count_tokens"])
+
     def test_o_cliente_para_sem_trocar_de_modelo(self):
         """Redirecionamento não é erro transitório: trocar de modelo esconderia o defeito."""
         c = ClienteAnthropic("sk-segredo", TransporteUrllib(_HttpsFalso(302, {"Location": "https://outro.exemplo/"})))

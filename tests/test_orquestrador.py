@@ -325,6 +325,14 @@ class TestChamada(Base):
         self.assertEqual([m for m, _ in cliente.chamadas], ["fable-5-2"])
         self.assertEqual(self.resultados(), [("fable-5-2", "erro")])
 
+    def test_redirecionamento_na_contagem_para_antes_de_gerar(self):
+        cliente = ClienteFalso({"fable-5-2": [self.ok()], "opus-5-5": [self.ok()]},
+                               contagens={"fable-5-2": RedirecionamentoRecusado("HTTP 302")})
+        with self.assertRaises(RedirecionamentoRecusado):
+            self.chamar(self.pedido(), cliente)
+        self.assertEqual((cliente.contados, cliente.chamadas), (["fable-5-2"], []))
+        self.assertEqual(self.resultados(), [("fable-5-2", "erro")])
+
     def test_429_espera_o_retry_after_e_tenta_de_novo(self):
         cliente = ClienteFalso({"fable-5-2": [ErroTransitorio("429", retry_after=3), self.ok()]})
         self.chamar(self.pedido(), cliente)
