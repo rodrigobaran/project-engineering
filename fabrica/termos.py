@@ -50,8 +50,9 @@ def ocultar(onde: str, termos: list[str]) -> str:
 
     Cada parte do caminho (entre barras) que contém um termo vira `[termo N]`. Se, depois disso, o que
     sobrou do texto original ainda tiver um termo (um termo com barra, que atravessa as partes), o lugar
-    inteiro vira `OCULTO`. O que entra no lugar nunca traz texto da lista: só os números dos termos achados,
-    que a linha do achado já mostra.
+    inteiro vira `OCULTO`. O que entra no lugar não depende do texto da lista, só dos números dos termos
+    achados, que a linha do achado já mostra. Um termo que por acaso coincida com um desses textos fixos
+    (`[termo 1]`, `OCULTO`) não é revelado: o texto sai igual qualquer que seja a lista.
     """
     partes = onde.split("/")
     sobra = []
