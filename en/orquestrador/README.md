@@ -1,4 +1,4 @@
-<!-- mirror of orquestrador/README.md sha256:eff0c4583c193dae459c08410922186763c9c8e0c98d3f2450d855fb84ed73c4; edit the Portuguese source first -->
+<!-- mirror of orquestrador/README.md sha256:c4e8e3726bc7fc8a941290078689f259d96da5c8702a92b04c9c7c50842e4dba; edit the Portuguese source first -->
 # Orchestrator
 
 The engine that takes a task from triage to merge, decided in ADR 0002
@@ -13,9 +13,13 @@ vendor client, Anthropic's, already makes real calls.
 - **`fabrica/roteamento.py`:** reads the file with strict checking (an unknown field is an error) and removes
   from the queue, with the reason, every candidate that cannot serve:
   - a model with no declared price or context;
+  - a model whose price has expired (`valido_ate` in the past);
   - a reviewer from the same vendor as the PR's author;
   - a model that requires data retention, in a client project with personal data;
   - input above 70% of the model's context.
+
+  The review role comes from the author's vendor: `papel_de_revisao` finds the single role that reviews (`pr`
+  or `seguranca`) PRs from that vendor, and asking for another author's role is an error.
 - **`fabrica/custo.py`:** the JSONL log of every call and the hard ceiling per task and per day
   (`ORQ_TETO_TAREFA_USD` and `ORQ_TETO_DIA_USD`; without them, no call is made).
 - **`fabrica/chamada.py`:** one role call with input counting, ceiling, retry, substitute and output
@@ -73,6 +77,7 @@ because that would trade quality for budget without anyone seeing it.
 | Output truncated at `max_saida` | Stops without switching, and pays: the role's limit is wrong, and another model would hide that |
 | Console spend limit (Anthropic's 429) | Stops without switching: it is a ceiling, not a failure |
 | Any other error (invalid key, malformed request) | Stops without switching: switching vendors would hide the defect |
+| Redirect (3xx) | Stops without switching and without following: following would carry the API key to another address |
 | Vendor without a client | The model is skipped, with the reason |
 | Nobody can serve | `PrecisaHumano`, with each model's reason |
 
@@ -85,10 +90,13 @@ without the whole log, there is no way to know the spend. The day of the daily c
 
 ## Prices
 
-Prices were checked on 2026-11-20, in US$ per million tokens, and the sources are in `roteamento.toml`. When
-the vendor announces a launch price, the later price applies: Gemini 4 Argon's doubles on 2026-12-01, and
-Gemini 3.8 Flash's on 2027-01-01. Changing a price is a PR that cites the source, and the price test changes
-with it.
+Prices were checked on 2026-11-20, in US$ per million tokens. Each price in `roteamento.toml` declares its
+`fonte` (source) and the day it was checked (`conferido_em`); without both, the file does not load. When the
+vendor announces a launch price, the later price applies: Gemini 4 Argon's doubles on 2026-12-01, and Gemini
+3.8 Flash's on 2027-01-01. If a price with an announced end ever applies, `valido_ate` gives its last day, and
+after it the model leaves the queue until the new price comes in. A price checked more than 90 days ago shows
+up as a warning in `fabrica roteamento`. Changing a price is a PR that cites the source, and the price test
+changes with it.
 
 Three vendors bill the whole call at a more expensive tier when the input is long: Anthropic on Haiku 5.5,
 above 100 thousand tokens; xAI, from 200 thousand; and OpenAI, above 272 thousand. The tier looks at the input

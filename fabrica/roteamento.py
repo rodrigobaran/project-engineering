@@ -4,9 +4,15 @@ O arquivo (`orquestrador/roteamento.toml`) diz, por papel, o titular e os substi
 arquivo com conferência estrita e aplica as regras do ADR 0002 antes de qualquer chamada:
 
 - modelo sem preço ou sem contexto declarado nunca é chamado, porque sem preço o teto não vale;
+- modelo com preço vencido (`valido_ate` no passado) também não, porque o preço do teto já não é o cobrado;
 - o revisor nunca é do fornecedor do autor do PR;
+- o papel de revisão sai do fornecedor do autor (`papel_de_revisao`), e um papel pedido para o autor errado
+  é erro;
 - em projeto de cliente com dado pessoal, sai todo modelo que exige retenção (o Fable 5.2 exige 30 dias);
 - acima de 70% do contexto do modelo, a chamada vai para outro com contexto maior.
+
+Todo preço declara a fonte e o dia em que foi conferido. Preço conferido há mais de `PRAZO_CONFERENCIA_DIAS`
+dias aparece como aviso em `fabrica roteamento`, sem tirar o modelo da fila.
 
 Um candidato pulado não some: o motivo acompanha a escolha, para que "ninguém pôde atender" venha com a
 razão de cada um. O dinheiro é Decimal do começo ao fim: o TOML é lido com `parse_float=Decimal`.
@@ -15,18 +21,25 @@ from __future__ import annotations
 
 import tomllib
 from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 ARQUIVO = Path(__file__).resolve().parent.parent / "orquestrador" / "roteamento.toml"
 HUMANO = "humano"
+REVISOES = ("pr", "seguranca")  # o que um papel de revisor revisa
+PRAZO_CONFERENCIA_DIAS = 90
 
 _CHAVES_RAIZ = {"limite_contexto", "espera_padrao_s", "espera_maxima_s", "executores", "modelos", "papeis"}
 _CHAVES_MODELO = {"fornecedor", "id", "contexto", "saida_max", "preco", "sem_retencao_zero"}
-_CHAVES_PRECO = {"entrada", "saida", "cache_leitura", "faixa"}
+_CHAVES_PRECO = {"entrada", "saida", "cache_leitura", "faixa", "conferido_em", "fonte", "valido_ate"}
 _CHAVES_FAIXA = {"acima_de", "entrada", "saida"}
-_CHAVES_PAPEL = {"candidatos", "agente", "revisor"}
+_CHAVES_PAPEL = {"candidatos", "agente", "revisor", "revisa", "para_autores"}
+
+
+def _hoje() -> date:
+    return datetime.now(UTC).date()
 
 
 class ErroRoteamento(ValueError):
@@ -48,6 +61,9 @@ class Preco:
     saida: Decimal
     cache_leitura: Decimal | None = None  # sem valor declarado, a leitura de cache custa o preço de entrada
     faixa: Faixa | None = None
+    conferido_em: date | None = None  # obrigatório no arquivo; opcional aqui para preços montados em teste
+    fonte: str | None = None
+    valido_ate: date | None = None  # último dia do preço declarado, quando o fornecedor já anunciou o fim
 
     def vigente(self, tokens_entrada: int) -> tuple[Decimal, Decimal, Decimal]:
         """(entrada, saída, leitura de cache) por milhão para uma chamada com essa entrada."""
@@ -75,6 +91,8 @@ class Papel:
     candidatos: tuple[str, ...]
     agente: bool
     revisor: bool
+    revisa: str | None = None  # "pr" ou "seguranca", só em papel de revisor
+    para_autores: tuple[str, ...] = ()  # fornecedores dos autores cujos PRs este papel revisa
 
 
 @dataclass(frozen=True)
@@ -103,6 +121,7 @@ class Tarefa:
     tokens_entrada: int  # limite superior, contado antes da chamada
     fornecedor_autor: str | None = None  # obrigatório para papel de revisor
     dado_pessoal_cliente: bool = False
+    hoje: date | None = None  # o dia da chamada, para a validade dos preços; sem valor, hoje em UTC
 
 
 @dataclass(frozen=True)
@@ -157,7 +176,25 @@ def _preco(dados: Any, onde: str) -> Preco:
         faixa = Faixa(_inteiro(f["acima_de"], f"{onde}.faixa.acima_de"),
                       _decimal(f["entrada"], f"{onde}.faixa.entrada"), _decimal(f["saida"], f"{onde}.faixa.saida"))
     cache = _decimal(dados["cache_leitura"], f"{onde}.cache_leitura") if "cache_leitura" in dados else None
-    return Preco(_decimal(dados["entrada"], f"{onde}.entrada"), _decimal(dados["saida"], f"{onde}.saida"), cache, faixa)
+    for chave in ("conferido_em", "fonte"):
+        if chave not in dados:
+            raise ErroRoteamento(f"{onde}: falta '{chave}': preço sem fonte e sem data não tem como ser conferido")
+    fonte = _texto(dados["fonte"], f"{onde}.fonte")
+    if not fonte.startswith("https://"):
+        raise ErroRoteamento(f"{onde}.fonte: esperava o endereço https da página de preços")
+    conferido = _data(dados["conferido_em"], f"{onde}.conferido_em")
+    valido = _data(dados["valido_ate"], f"{onde}.valido_ate") if "valido_ate" in dados else None
+    if valido is not None and valido < conferido:
+        raise ErroRoteamento(f"{onde}: valido_ate antes de conferido_em")
+    return Preco(_decimal(dados["entrada"], f"{onde}.entrada"), _decimal(dados["saida"], f"{onde}.saida"), cache, faixa,
+                 conferido, fonte, valido)
+
+
+def _data(valor: Any, onde: str) -> date:
+    # datetime é subclasse de date: um horário no lugar do dia também é erro.
+    if type(valor) is not date:
+        raise ErroRoteamento(f"{onde}: esperava uma data (AAAA-MM-DD), veio {valor!r}")
+    return valor
 
 
 def _modelo(chave: str, dados: Any) -> Modelo:
@@ -206,7 +243,21 @@ def _papel(nome: str, dados: Any, modelos: dict[str, Modelo], executores: dict[s
             raise ErroRoteamento(f"{onde}.candidatos: {c!r} não está em [modelos]")
         if agente and modelos[c].fornecedor not in executores:
             raise ErroRoteamento(f"{onde}: nenhum executor para o fornecedor {modelos[c].fornecedor!r}")
-    return Papel(nome, tuple(candidatos), agente, revisor)
+    revisa, para_autores = dados.get("revisa"), dados.get("para_autores")
+    if not revisor:
+        if revisa is not None or para_autores is not None:
+            raise ErroRoteamento(f"{onde}: revisa e para_autores só valem em papel de revisor")
+        return Papel(nome, tuple(candidatos), agente, revisor)
+    if revisa not in REVISOES:
+        raise ErroRoteamento(f"{onde}.revisa: papel de revisor precisa dizer o que revisa: {' ou '.join(REVISOES)}")
+    fornecedores = {m.fornecedor for m in modelos.values()}
+    if (not isinstance(para_autores, list) or not para_autores
+            or not all(isinstance(f, str) and f in fornecedores for f in para_autores)):
+        raise ErroRoteamento(f"{onde}.para_autores: esperava lista de fornecedores de [modelos] "
+                             f"({', '.join(sorted(fornecedores))})")
+    if len(set(para_autores)) != len(para_autores):
+        raise ErroRoteamento(f"{onde}.para_autores: fornecedor repetido")
+    return Papel(nome, tuple(candidatos), agente, revisor, revisa, tuple(para_autores))
 
 
 def ler(texto: str) -> Roteamento:
@@ -230,8 +281,51 @@ def ler(texto: str) -> Roteamento:
     if HUMANO in modelos:
         raise ErroRoteamento(f"modelos: '{HUMANO}' é reservado")
     papeis = {nome: _papel(nome, p, modelos, executores) for nome, p in dados["papeis"].items()}
+    _conferir_revisoes(papeis, executores)
     return Roteamento(limite, _decimal(dados["espera_padrao_s"], "espera_padrao_s"),
                       _decimal(dados["espera_maxima_s"], "espera_maxima_s"), dict(executores), modelos, papeis)
+
+
+def _conferir_revisoes(papeis: dict[str, Papel], executores: dict[str, str]) -> None:
+    """Para cada tipo de revisão, cada fornecedor que implementa tem exatamente um papel que revisa seus PRs."""
+    for revisa in REVISOES:
+        do_tipo = [p for p in papeis.values() if p.revisa == revisa]
+        if not do_tipo:
+            continue
+        dono: dict[str, str] = {}
+        for p in do_tipo:
+            for fornecedor in p.para_autores:
+                if fornecedor in dono:
+                    raise ErroRoteamento(f"revisão '{revisa}': PR de {fornecedor} teria dois papéis, "
+                                         f"{dono[fornecedor]} e {p.nome}")
+                dono[fornecedor] = p.nome
+        faltam = sorted(set(executores) - set(dono))
+        if faltam:
+            raise ErroRoteamento(f"revisão '{revisa}': nenhum papel revisa PR de {', '.join(faltam)}")
+
+
+def papel_de_revisao(r: Roteamento, revisa: str, fornecedor_autor: str) -> str:
+    """O papel que revisa (`pr` ou `seguranca`) um PR escrito por este fornecedor. Quem chama não escolhe."""
+    achados = [p.nome for p in r.papeis.values() if p.revisa == revisa and fornecedor_autor in p.para_autores]
+    if len(achados) != 1:
+        raise ErroRoteamento(f"revisão '{revisa}': nenhum papel revisa PR de {fornecedor_autor!r}")
+    return achados[0]
+
+
+def precos_para_conferir(r: Roteamento, hoje: date | None = None,
+                         prazo_dias: int = PRAZO_CONFERENCIA_DIAS) -> list[tuple[str, str]]:
+    """(modelo, motivo) de cada preço vencido ou conferido há mais de `prazo_dias` dias."""
+    hoje = hoje or _hoje()
+    avisos = []
+    for chave, m in r.modelos.items():
+        if m.preco is None or m.preco.conferido_em is None:
+            continue
+        if m.preco.valido_ate is not None and hoje > m.preco.valido_ate:
+            avisos.append((chave, f"preço válido só até {m.preco.valido_ate.isoformat()}: o modelo sai da fila"))
+        elif (hoje - m.preco.conferido_em).days > prazo_dias:
+            avisos.append((chave, f"preço conferido em {m.preco.conferido_em.isoformat()}, há mais de "
+                                  f"{prazo_dias} dias: confira em {m.preco.fonte}"))
+    return avisos
 
 
 def carregar(caminho: Path = ARQUIVO) -> Roteamento:
@@ -246,6 +340,9 @@ def _motivo(r: Roteamento, papel: Papel, modelo: Modelo, tarefa: Tarefa) -> str 
     """Por que este modelo não pode atender esta chamada; None quando pode."""
     if modelo.preco is None:
         return "sem preço declarado: o teto de custo não teria como valer"
+    vencido = preco_vencido(modelo, tarefa.hoje or _hoje())
+    if vencido is not None:
+        return vencido
     if modelo.contexto is None:
         return "sem contexto declarado"
     if papel.revisor and modelo.fornecedor == tarefa.fornecedor_autor:
@@ -253,6 +350,14 @@ def _motivo(r: Roteamento, papel: Papel, modelo: Modelo, tarefa: Tarefa) -> str 
     if tarefa.dado_pessoal_cliente and modelo.sem_retencao_zero:
         return "exige retenção de dados, e o projeto tem dado pessoal de cliente"
     return excede_contexto(r, modelo, tarefa.tokens_entrada)
+
+
+def preco_vencido(modelo: Modelo, hoje: date) -> str | None:
+    """O motivo quando o preço declarado já passou do último dia (`hoje` é o dia UTC); None quando vale."""
+    if modelo.preco is not None and modelo.preco.valido_ate is not None and hoje > modelo.preco.valido_ate:
+        return (f"preço válido só até {modelo.preco.valido_ate.isoformat()}: o teto usaria um preço que já não é "
+                "o cobrado")
+    return None
 
 
 def excede_contexto(r: Roteamento, modelo: Modelo, tokens_entrada: int) -> str | None:
@@ -268,6 +373,10 @@ def escolher(r: Roteamento, nome_papel: str, tarefa: Tarefa) -> Escolha:
     papel = r.papel(nome_papel)
     if papel.revisor and not tarefa.fornecedor_autor:
         raise ErroRoteamento(f"{nome_papel}: revisor sem o fornecedor do autor não tem como aplicar a regra")
+    if papel.revisor and papel.para_autores and tarefa.fornecedor_autor not in papel.para_autores:
+        certo = papel_de_revisao(r, papel.revisa, tarefa.fornecedor_autor) if papel.revisa else "?"
+        raise ErroRoteamento(f"{nome_papel}: não revisa PR de {tarefa.fornecedor_autor}; o papel para esse "
+                             f"autor é {certo}")
     if tarefa.tokens_entrada < 0:
         raise ErroRoteamento("tokens_entrada não pode ser negativo")
     candidatos: list[Modelo] = []
