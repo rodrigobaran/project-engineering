@@ -1,6 +1,8 @@
 import hashlib
 import json
+import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -101,6 +103,8 @@ class TestFimDeLinha(Base):
         for rel, dados in {"camadas/web-marketing.md": b"# camada\r\nlinha\r\n",
                            "papeis/revisor.md": b"revise\r\ntudo\r\n",
                            "papeis/dado.bin": b"\x00\r\n\x01",
+                           "papeis/imagem.png": b"\x89PNG\r\n\x1a\n",  # binário sem byte nulo
+                           "papeis/cr.md": b"a\r\r\nb\r\n",
                            "padrao/NUCLEO.md": b"N1\r\nN2\r\n"}.items():
             (self.fabrica / rel).parent.mkdir(parents=True, exist_ok=True)
             (self.fabrica / rel).write_bytes(dados)
@@ -124,14 +128,27 @@ class TestFimDeLinha(Base):
 
     def test_binario_fica_como_esta(self):
         s.sincronizar(self.proj, sha=SHA, fabrica=self.fabrica)
-        self.assertEqual((self.proj / ".fabrica" / "papeis" / "dado.bin").read_bytes(), b"\x00\r\n\x01")
+        pasta = self.proj / ".fabrica" / "papeis"
+        self.assertEqual((pasta / "dado.bin").read_bytes(), b"\x00\r\n\x01")
+        self.assertEqual((pasta / "imagem.png").read_bytes(), b"\x89PNG\r\n\x1a\n")
+        (pasta / "imagem.png").write_bytes(b"\x89PNG\n\x1a\n")  # edição de binário não se esconde no fim de linha
+        self.assertEqual(s.conferir(self.proj).alterados, ("papeis/imagem.png",))
+
+    def test_normalizacao_idempotente(self):
+        s.sincronizar(self.proj, sha=SHA, fabrica=self.fabrica)
+        copia = self.proj / ".fabrica" / "papeis" / "cr.md"
+        self.assertEqual(copia.read_bytes(), b"a\nb\n")
+        self.assertEqual(s._normalizado(copia.read_bytes(), "cr.md"), copia.read_bytes())
+        self.assertTrue(s.conferir(self.proj).limpa)
 
     def test_a_fabrica_real_tem_o_mesmo_hash_em_crlf_e_em_lf(self):
-        for arquivo in sorted((s.RAIZ_FABRICA / "padrao").glob("*.md")):
+        pastas = [s.RAIZ_FABRICA / pasta for pasta in ("padrao", "papeis", "camadas")]
+        for arquivo in sorted(p for pasta in pastas for p in pasta.rglob("*") if p.is_file()):
             with self.subTest(arquivo.name):
+                self.assertIn(arquivo.suffix, s.TEXTO, "conteúdo da fábrica precisa ser texto conhecido")
                 lf = arquivo.read_bytes().replace(b"\r\n", b"\n")
                 crlf = lf.replace(b"\n", b"\r\n")
-                self.assertEqual(s._normalizado(lf), s._normalizado(crlf))
+                self.assertEqual(s._normalizado(lf, arquivo.name), s._normalizado(crlf, arquivo.name))
 
 
 class TestConfinamento(Base):
@@ -156,9 +173,41 @@ class TestConfinamento(Base):
         fora.write_text("intacto\n", encoding="utf-8")
         self.addCleanup(fora.unlink)
         self.link(self.proj / ".fabrica" / "camada.md", fora)
-        with self.assertRaisesRegex(s.ErroSincronizacao, "link simbólico"):
+        with self.assertRaisesRegex(s.ErroSincronizacao, "é um link"):
             s.sincronizar(self.proj, sha=SHA)
         self.assertEqual(fora.read_text(encoding="utf-8"), "intacto\n")
+
+    def test_hard_link_para_fora_fica_intacto(self):
+        s.sincronizar(self.proj, sha=SHA)
+        alvo = self.proj / ".fabrica" / "camada.md"
+        fora = self.proj.parent / f"{self.proj.name}-duro.md"
+        fora.write_text("intacto\n", encoding="utf-8")
+        self.addCleanup(fora.unlink)
+        alvo.unlink()
+        try:
+            os.link(fora, alvo)
+        except OSError as e:
+            self.skipTest(f"este sistema não cria hard link aqui: {e}")
+        s.sincronizar(self.proj, sha=SHA)
+        self.assertEqual(fora.read_text(encoding="utf-8"), "intacto\n")
+        self.assertNotEqual(alvo.read_text(encoding="utf-8"), "intacto\n")
+
+    @unittest.skipUnless(os.name == "nt", "junction só existe no Windows")
+    def test_junction_em_subpasta_e_erro(self):
+        s.sincronizar(self.proj, sha=SHA)
+        outra = self.proj.parent / f"{self.proj.name}-juncao"
+        outra.mkdir()
+        self.addCleanup(shutil.rmtree, outra)
+        shutil.rmtree(self.proj / ".fabrica" / "papeis")
+        r = subprocess.run(["cmd", "/c", "mklink", "/J", str(self.proj / ".fabrica" / "papeis"), str(outra)],
+                           capture_output=True, check=False)
+        if r.returncode != 0:
+            self.skipTest("não consegui criar a junction")
+        juncao = self.proj / ".fabrica" / "papeis"
+        self.addCleanup(lambda: os.path.lexists(juncao) and os.rmdir(juncao))  # remove a junction, não o alvo
+        with self.assertRaisesRegex(s.ErroSincronizacao, "é um link"):
+            s.sincronizar(self.proj, sha=SHA)
+        self.assertEqual(list(outra.iterdir()), [])
 
     def test_pasta_fabrica_como_link_e_erro(self):
         outra = self.proj.parent / f"{self.proj.name}-outra"
@@ -167,7 +216,7 @@ class TestConfinamento(Base):
         (outra / "projeto.toml").write_text(self.toml.read_text(encoding="utf-8"), encoding="utf-8")
         shutil.rmtree(self.proj / ".fabrica")
         self.link(self.proj / ".fabrica", outra)
-        with self.assertRaisesRegex(s.ErroSincronizacao, "link simbólico"):
+        with self.assertRaisesRegex(s.ErroSincronizacao, "é um link"):
             s.sincronizar(self.proj, sha=SHA)
         self.assertEqual(sorted(p.name for p in outra.iterdir()), ["projeto.toml"])
 

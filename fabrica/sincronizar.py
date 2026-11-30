@@ -6,11 +6,17 @@ falha se alguém editar, apagar ou acrescentar arquivo em `.fabrica/` à mão.
 Só `.fabrica/projeto.toml` é do projeto e fica fora da conferência.
 
 Fim de linha não é deriva. No Windows, com `core.autocrlf`, a fábrica está em CRLF no disco e o git do
-projeto guarda LF; a CI, no Linux, lê LF. Por isso a cópia sai em LF e o hash normaliza CRLF para LF, como no
-espelho `en/`. Arquivo com byte nulo é binário e fica como está.
+projeto guarda LF; a CI, no Linux, lê LF. Por isso, nos arquivos de texto (`TEXTO`), a cópia sai em LF e o
+hash é calculado sobre o texto em LF; trocar só o fim de linha à mão também não é deriva. A normalização é
+idempotente (`\\r\\r\\n` vira `\\n` de uma vez). Arquivo de outra extensão é copiado e conferido byte a byte.
 
-A sincronização escreve só dentro de `.fabrica/`: o nome da camada não pode ser caminho, e link simbólico em
-`.fabrica/` ou no conteúdo da fábrica é erro. Um link em `.fabrica/` faria a cópia escrever onde ele aponta.
+A sincronização escreve só dentro de `.fabrica/`:
+- o nome da camada não pode ser caminho;
+- link simbólico, junction ou qualquer entrada que resolva para fora de `.fabrica/` é erro, antes de escrever;
+- cada arquivo é escrito num temporário e trocado pelo nome (`os.replace`), sem escrever através do arquivo
+  que estava lá: um hard link para fora fica intacto.
+Fora do alcance: alguém trocando pastas no disco enquanto a sincronização roda. O risco considerado é um
+repositório com links prontos, não um processo concorrente na máquina de quem sincroniza.
 """
 from __future__ import annotations
 
@@ -29,6 +35,8 @@ PASTA = ".fabrica"
 VERSAO = "versao"
 EDITAVEIS = {"projeto.toml"}
 NOME_DE_CAMADA = re.compile(r"[a-z0-9][a-z0-9-]*")
+TEXTO = {".md", ".json", ".toml", ".txt", ".yml", ".yaml"}
+_FIM_DE_LINHA = re.compile(rb"\r+\n")
 
 
 class ErroSincronizacao(RuntimeError):
@@ -46,29 +54,43 @@ class Deriva:
         return not (self.alterados or self.faltando or self.sobrando)
 
 
-def _normalizado(dados: bytes) -> bytes:
-    """O conteúdo com fim de linha LF. Binário (com byte nulo) fica como está."""
-    if b"\0" in dados:
+def _normalizado(dados: bytes, nome: str) -> bytes:
+    """O conteúdo como é copiado e conferido: texto com fim de linha LF; o resto, byte a byte."""
+    if Path(nome).suffix.lower() not in TEXTO:
         return dados
-    return dados.replace(b"\r\n", b"\n")
+    return _FIM_DE_LINHA.sub(b"\n", dados)
 
 
 def _sha256(caminho: Path) -> str:
-    return hashlib.sha256(_normalizado(caminho.read_bytes())).hexdigest()
+    return hashlib.sha256(_normalizado(caminho.read_bytes(), caminho.name)).hexdigest()
 
 
-def _recusar_links(pasta: Path, onde: str) -> None:
-    """Erro se `pasta`, ou qualquer coisa dentro dela, for link simbólico."""
-    if pasta.is_symlink():
-        raise ErroSincronizacao(f"{onde} é um link simbólico; a sincronização não segue links")
+def _e_link(caminho: Path) -> bool:
+    eh_juncao = getattr(caminho, "is_junction", None)  # Python 3.12+; antes, a resolução abaixo pega
+    return caminho.is_symlink() or bool(eh_juncao and eh_juncao())
+
+
+def _recusar_links(pasta: Path, onde: str, dentro_de: Path | None = None) -> None:
+    """Erro se `pasta`, ou qualquer coisa dentro dela, for link ou resolver para fora de `dentro_de`."""
+    limite = (dentro_de or pasta.parent).resolve()
+    if _e_link(pasta) or (pasta.exists() and not pasta.resolve().is_relative_to(limite)):
+        raise ErroSincronizacao(f"{onde} é um link; a sincronização não segue links")
     if not pasta.exists():
         return
+    real = pasta.resolve()
     for raiz, pastas, arquivos in os.walk(pasta, followlinks=False):
         for nome in pastas + arquivos:
             caminho = Path(raiz) / nome
-            if caminho.is_symlink():
+            if _e_link(caminho) or not caminho.resolve().is_relative_to(real):
                 rel = caminho.relative_to(pasta).as_posix()
-                raise ErroSincronizacao(f"{onde}/{rel} é um link simbólico; a sincronização não segue links")
+                raise ErroSincronizacao(f"{onde}/{rel} é um link; a sincronização não segue links")
+
+
+def _escrever(alvo: Path, dados: bytes) -> None:
+    """Escreve num temporário e troca pelo nome: nunca através do arquivo que estava lá (hard link)."""
+    temporario = alvo.with_name(f".{alvo.name}.sincronizando")
+    temporario.write_bytes(dados)
+    os.replace(temporario, alvo)
 
 
 def sha_da_fabrica(fabrica: Path = RAIZ_FABRICA) -> str:
@@ -116,7 +138,7 @@ def sincronizar(destino: Path, sha: str | None = None, fabrica: Path = RAIZ_FABR
     for rel, origem in mapa.items():
         alvo = pasta / rel
         alvo.parent.mkdir(parents=True, exist_ok=True)
-        alvo.write_bytes(_normalizado(origem.read_bytes()))
+        _escrever(alvo, _normalizado(origem.read_bytes(), origem.name))
 
     manifesto = {
         "fabrica": "rodrigobaran/project-engineering",
@@ -124,8 +146,7 @@ def sincronizar(destino: Path, sha: str | None = None, fabrica: Path = RAIZ_FABR
         "camada": p.camada,
         "arquivos": {rel: _sha256(pasta / rel) for rel in sorted(mapa)},
     }
-    (pasta / VERSAO).write_text(json.dumps(manifesto, indent=2, ensure_ascii=False) + "\n", encoding="utf-8",
-                                newline="\n")
+    _escrever(pasta / VERSAO, (json.dumps(manifesto, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
     return sorted(mapa)
 
 
