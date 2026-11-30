@@ -42,6 +42,7 @@ def normalizar(texto: str) -> str:
 
 
 OCULTO = "[caminho com termo proibido]"
+MENSAGEM_OCULTA = "[mensagem omitida: ela contém um termo proibido]"
 
 
 def ocultar(onde: str, termos: list[str]) -> str:
@@ -49,7 +50,8 @@ def ocultar(onde: str, termos: list[str]) -> str:
 
     Cada parte do caminho (entre barras) que contém um termo vira `[termo N]`. Se, depois disso, o que
     sobrou do texto original ainda tiver um termo (um termo com barra, que atravessa as partes), o lugar
-    inteiro vira `OCULTO`. O texto posto no lugar é fixo: não depende da lista, então não revela nada dela.
+    inteiro vira `OCULTO`. O que entra no lugar nunca traz texto da lista: só os números dos termos achados,
+    que a linha do achado já mostra.
     """
     partes = onde.split("/")
     sobra = []
@@ -64,6 +66,15 @@ def ocultar(onde: str, termos: list[str]) -> str:
     if any(termo in restante for termo in termos):
         return OCULTO
     return "/".join(partes)
+
+
+def ocultar_mensagem(texto: str, termos: list[str]) -> str:
+    """Mensagem de erro para o log público: se tiver um termo, some inteira.
+
+    Erro do git (com nome de branch ou intervalo), de leitura de arquivo ou do evento pode citar texto do PR.
+    """
+    normal = normalizar(texto)
+    return MENSAGEM_OCULTA if any(termo in normal for termo in termos) else texto
 
 
 def carregar(texto: str | None) -> list[str]:
