@@ -152,7 +152,8 @@ def chamar(pedido: Pedido, roteamento: Roteamento, cliente: Cliente, livro: Livr
     if papel.agente:
         raise ErroRoteamento(f"{pedido.papel}: papel de agente roda no executor, não por chamada direta")
     escolha = escolher(roteamento, pedido.papel,
-                       Tarefa(pedido.tokens_entrada, pedido.fornecedor_autor, pedido.dado_pessoal_cliente))
+                       Tarefa(pedido.tokens_entrada, pedido.fornecedor_autor, pedido.dado_pessoal_cliente,
+                              agora().date()))
     ctx = _Contexto(pedido, livro, agora, relogio)
     ctx.motivos.extend(f"{chave}: {motivo}" for chave, motivo in escolha.pulados)
 

@@ -12,9 +12,13 @@ cliente de fornecedor, o da Anthropic, já faz chamadas reais.
 - **`fabrica/roteamento.py`:** lê o arquivo com conferência estrita (campo desconhecido é erro) e tira da
   fila, com o motivo, todo candidato que não pode atender:
   - modelo sem preço ou sem contexto declarado;
+  - modelo com preço vencido (`valido_ate` no passado);
   - revisor do mesmo fornecedor do autor do PR;
   - modelo que exige retenção de dados, em projeto de cliente com dado pessoal;
   - entrada acima de 70% do contexto do modelo.
+
+  O papel de revisão sai do fornecedor do autor: `papel_de_revisao` acha o único papel que revisa (`pr` ou
+  `seguranca`) PRs daquele fornecedor, e pedir o papel de outro autor é erro.
 - **`fabrica/custo.py`:** o log JSONL de cada chamada e o teto duro por tarefa e por dia
   (`ORQ_TETO_TAREFA_USD` e `ORQ_TETO_DIA_USD`; sem eles, nenhuma chamada é feita).
 - **`fabrica/chamada.py`:** uma chamada de papel com contagem da entrada, teto, nova tentativa, substituto e
@@ -84,9 +88,12 @@ sem o log inteiro, não há como saber o gasto. O dia do teto diário é o dia e
 
 ## Preços
 
-Os preços foram conferidos em 20/11/2026, em US$ por milhão de tokens, e as fontes estão no `roteamento.toml`.
-Quando o fornecedor anuncia um preço de lançamento, vale o de depois: o do Gemini 4 Argon dobra em 1/12/2026,
-e o do Gemini 3.8 Flash, em 1/1/2027. Mudar um preço é um PR que cita a fonte, e o teste dos preços muda junto.
+Os preços foram conferidos em 20/11/2026, em US$ por milhão de tokens. Cada preço no `roteamento.toml` declara
+a `fonte` e o dia em que foi conferido (`conferido_em`); sem os dois, o arquivo não carrega. Quando o fornecedor
+anuncia um preço de lançamento, vale o de depois: o do Gemini 4 Argon dobra em 1/12/2026, e o do Gemini 3.8
+Flash, em 1/1/2027. Se um dia valer um preço com fim anunciado, `valido_ate` diz o último dia, e depois dele o
+modelo sai da fila até o preço novo entrar. Preço conferido há mais de 90 dias aparece como aviso em
+`fabrica roteamento`. Mudar um preço é um PR que cita a fonte, e o teste dos preços muda junto.
 
 Três fornecedores cobram a chamada inteira numa faixa mais cara quando a entrada é longa: a Anthropic no
 Haiku 5.5, acima de 100 mil tokens; o xAI, a partir de 200 mil; e a OpenAI, acima de 272 mil. A faixa olha a

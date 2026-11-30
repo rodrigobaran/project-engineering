@@ -18,15 +18,17 @@ ROTA = roteamento.carregar()
 AGORA = datetime(2026, 11, 20, 15, 0, tzinfo=UTC)
 TETOS = Tetos(Decimal(5), Decimal(20))
 SCHEMA = {"type": "object", "required": ["ok"], "properties": {"ok": {"type": "boolean"}}}
+# A fonte e o dia que todo preço declara, para os arquivos montados nos testes.
+CONFERIDO = 'fonte = "https://exemplo.invalid/precos", conferido_em = 2026-11-20'
 
 
 def _rota(texto_papeis: str, modelos: str | None = None) -> roteamento.Roteamento:
-    modelos = modelos if modelos is not None else """
+    modelos = modelos if modelos is not None else f"""
 [modelos.a]
 fornecedor = "anthropic"
 id = "a"
 contexto = 1000
-preco = { entrada = 1, saida = 2 }
+preco = {{ entrada = 1, saida = 2, {CONFERIDO} }}
 """
     return roteamento.ler("limite_contexto = 0.7\nespera_padrao_s = 5\nespera_maxima_s = 60\n"
                           "[executores]\nanthropic = \"claude-code\"\n" + modelos + texto_papeis)
@@ -130,12 +132,12 @@ class TestArquivoDaFabrica(Base):
 
 class TestLeitura(unittest.TestCase):
     def test_float_do_toml_vira_decimal_exato(self):
-        r = _rota('[papeis.p]\ncandidatos = ["a"]\n', """
+        r = _rota('[papeis.p]\ncandidatos = ["a"]\n', f"""
 [modelos.a]
 fornecedor = "x"
 id = "a"
 contexto = 10
-preco = { entrada = 0.10, saida = 0.30 }
+preco = {{ entrada = 0.10, saida = 0.30, {CONFERIDO} }}
 """)
         self.assertEqual(r.modelos["a"].preco.entrada + r.modelos["a"].preco.saida, Decimal("0.40"))
 
@@ -153,9 +155,9 @@ preco = { entrada = 0.10, saida = 0.30 }
 
     def test_preco_negativo_ou_nao_finito_e_erro(self):
         for valor in ("-1", "nan", "inf"):
-            with self.subTest(valor), self.assertRaises(ErroRoteamento):
-                _rota('[papeis.p]\ncandidatos = ["a"]\n',
-                      f'[modelos.a]\nfornecedor = "x"\nid = "a"\npreco = {{ entrada = {valor}, saida = 1 }}\n')
+            with self.subTest(valor), self.assertRaisesRegex(ErroRoteamento, "finito e não negativo"):
+                _rota('[papeis.p]\ncandidatos = ["a"]\n', f'[modelos.a]\nfornecedor = "x"\nid = "a"\n'
+                                                          f'preco = {{ entrada = {valor}, saida = 1, {CONFERIDO} }}\n')
 
     def test_agente_sem_executor_para_o_fornecedor_e_erro(self):
         with self.assertRaises(ErroRoteamento):
@@ -385,7 +387,7 @@ class TestChamada(Base):
 
     def test_ninguem_atende_precisa_humano_com_o_motivo_de_cada_um(self):
         modelos = ('[modelos.a]\nfornecedor = "anthropic"\nid = "a"\ncontexto = 100000\n'
-                   'preco = { entrada = 1, saida = 2 }\n'
+                   f'preco = {{ entrada = 1, saida = 2, {CONFERIDO} }}\n'
                    '[modelos.b]\nfornecedor = "google"\nid = "b"\ncontexto = 100000\n')
         rota = _rota('[papeis.p]\ncandidatos = ["a", "b"]\n', modelos)
         cliente = ClienteFalso({"a": [ErroTransitorio("529"), ErroTransitorio("529")]})
