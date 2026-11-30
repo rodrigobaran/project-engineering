@@ -1,16 +1,32 @@
-"""Leitura do `.fabrica/projeto.toml`, o único arquivo de `.fabrica/` que o projeto edita."""
+"""Leitura do `.fabrica/projeto.toml`, o único arquivo de `.fabrica/` que o projeto edita.
+
+Chave desconhecida é erro, como no `roteamento.toml`. Um erro de digitação ignorado em silêncio muda a regra:
+`[classe]` no lugar de `[classes]` deixava os caminhos de classe A do projeto vazios, e tudo caía para B.
+"""
 from __future__ import annotations
 
+import difflib
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
 MODOS = ("desenvolvimento", "manutencao")
 ARQUIVO = Path(".fabrica") / "projeto.toml"
+CHAVES = ("nome", "modo", "camada", "classes")
+CHAVES_CLASSES = ("a", "c")  # B é o padrão: não se declara
 
 
 class ErroProjeto(ValueError):
     pass
+
+
+def _recusar_desconhecidas(dados: dict, validas: tuple[str, ...], onde: str) -> None:
+    for chave in dados:
+        if chave not in validas:
+            parecida = difflib.get_close_matches(chave, validas, n=1)
+            dica = f"; quis dizer '{parecida[0]}'?" if parecida else "."
+            raise ErroProjeto(f"{ARQUIVO}: chave desconhecida '{onde}{chave}'{dica} "
+                              f"Válidas: {', '.join(validas)}")
 
 
 @dataclass(frozen=True)
@@ -28,6 +44,7 @@ def ler(raiz: Path) -> Projeto:
         raise ErroProjeto(f"{ARQUIVO} não existe em {raiz}")
     with caminho.open("rb") as f:
         dados = tomllib.load(f)
+    _recusar_desconhecidas(dados, CHAVES, "")
 
     def texto(chave: str) -> str:
         valor = dados.get(chave)
@@ -47,6 +64,7 @@ def ler(raiz: Path) -> Projeto:
     classes = dados.get("classes", {})
     if not isinstance(classes, dict):
         raise ErroProjeto(f"{ARQUIVO}: [classes] precisa ser uma tabela")
+    _recusar_desconhecidas(classes, CHAVES_CLASSES, "classes.")
     return Projeto(
         nome=texto("nome"),
         modo=modo,
