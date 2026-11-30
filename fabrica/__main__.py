@@ -74,7 +74,8 @@ def _termos(a: argparse.Namespace) -> int:
         achados += termos.conferir_evento(a.evento, lista)
     achados += termos.conferir_variaveis(a.texto_env or [], lista)
     for x in achados:
-        lugar = f"{_mostravel(x.onde)}:{x.linha}" if x.linha else f"nome do arquivo {_mostravel(x.onde)}"
+        onde = _mostravel(termos.ocultar(x.onde, lista))  # o caminho também pode ter o termo
+        lugar = f"{onde}:{x.linha}" if x.linha else f"nome do arquivo {onde}"
         print(f"[termo {x.termo}] {lugar}")
     if achados:
         print(f"Termos proibidos: {len(achados)} ocorrência(s). O termo não aparece aqui de propósito: "

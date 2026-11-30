@@ -89,6 +89,25 @@ class TestTermos(unittest.TestCase):
         with self.assertRaises(termos.ErroTermos):
             termos.carregar("ab\n")
 
+    def test_ocultar_o_lugar(self):
+        lista = termos.carregar("Sigiloso\nbeta\n")
+        casos = {
+            "docs/nada.md": "docs/nada.md",
+            "Sigiloso.txt": "[termo 1]",
+            "clientes/SIGILOSO/notas.md": "clientes/[termo 1]/notas.md",
+            "sigiloso/beta-sigilosa/x": "[termo 1]/[termo 2]/x",
+            "a/sigiloso-e-beta.md": "a/[termo 1, termo 2]",
+            "mensagem do commit abc1234": "mensagem do commit abc1234",
+        }
+        for onde, esperado in casos.items():
+            with self.subTest(onde):
+                self.assertEqual(termos.ocultar(onde, lista), esperado)
+
+    def test_termo_com_barra_oculta_o_caminho_inteiro(self):
+        lista = termos.carregar("docs/cli\n")
+        self.assertEqual(termos.ocultar("docs/cliente.md", lista), termos.OCULTO)
+        self.assertEqual(termos.ocultar("src/app.py", lista), "src/app.py")
+
 
 def _git(raiz: Path, *args: str, email: str = PESSOA) -> None:
     env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
@@ -158,8 +177,20 @@ class TestRepositorioReal(unittest.TestCase):
         self.assertNotIn("nome do arquivo", saida)  # hífen não casa com espaço: o termo é literal
         codigo, saida = self.rodar("termos", str(self.raiz), "--intervalo", f"{self.base}..HEAD",
                                    env={"TERMOS_PROIBIDOS": "sigiloso\n"})
-        self.assertIn("nome do arquivo sigiloso-ltda.txt", saida)
+        self.assertIn("[termo 1] nome do arquivo [termo 1]", saida)
         self.assertIn("mensagem do commit", saida)
+        self.assertNotIn("sigiloso", saida.casefold())  # antes, o nome do arquivo ia inteiro para o log
+
+    def test_termo_na_pasta_nao_vaza_pelos_achados_de_dentro(self):
+        pasta = self.raiz / "clientes" / "Sigiloso"
+        pasta.mkdir(parents=True)
+        (pasta / "notas.md").write_text("linha 1\nreunião com a sigiloso\n", encoding="utf-8")
+        _git(self.raiz, "add", "-A")
+        _git(self.raiz, "commit", "-q", "-m", "docs: notas")
+        codigo, saida = self.rodar("termos", str(self.raiz), env={"TERMOS_PROIBIDOS": "sigiloso\n"})
+        self.assertEqual(codigo, 1)
+        self.assertIn("[termo 1] clientes/[termo 1]/notas.md:2", saida)
+        self.assertNotIn("sigiloso", saida.casefold())
 
     def test_termo_no_titulo_ou_corpo_do_pr_pelo_evento(self):
         evento = self.raiz.parent / f"{self.raiz.name}-evento.json"
