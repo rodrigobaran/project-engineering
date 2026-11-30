@@ -2,16 +2,13 @@
 #
 # Preços em US$ por milhão de tokens. Um modelo sem preço ou sem contexto declarado nunca é chamado:
 # sem preço, o teto de custo não tem como valer. Preencher um preço é um PR que cita a fonte.
-# Valores conferidos em 20/11/2026. Quando a página do fornecedor dava dois preços, vale o maior.
+# Todo preço declara `fonte` (a página conferida) e `conferido_em` (o dia). Quando o fornecedor já anunciou o
+# fim do preço declarado, `valido_ate` diz o último dia, e depois dele o modelo sai da fila até o preço novo
+# entrar. Preço conferido há mais de 90 dias aparece como aviso em `fabrica roteamento`.
+# Quando a página do fornecedor dava dois preços, vale o maior. Preço de lançamento não é declarado: vale o
+# de depois, e então `valido_ate` não se aplica.
 # A faixa vale para a chamada inteira quando a entrada passa de `acima_de` tokens. Acima dela, a leitura de
 # cache é cobrada como entrada da faixa, o lado seguro.
-#
-# Fontes:
-# - Anthropic: https://platform.claude.com/docs/en/about-claude/pricing
-# - Google: https://ai.google.dev/gemini-api/docs/pricing e as páginas de cada modelo em
-#   https://ai.google.dev/gemini-api/docs/models/
-# - xAI: https://docs.x.ai/developers/pricing e https://docs.x.ai/developers/models
-# - OpenAI: https://developers.openai.com/api/docs/models/gpt-6.2-sol e .../gpt-6.2-astra
 
 limite_contexto = 0.7  # acima de 70% do contexto do modelo, a chamada vai para outro com contexto maior
 espera_padrao_s = 5    # espera antes da nova tentativa quando o erro não traz retry-after
@@ -28,43 +25,79 @@ fornecedor = "anthropic"
 id = "claude-haiku-5-5"
 contexto = 1_000_000
 saida_max = 128_000
-preco = { entrada = 0.10, saida = 0.50, faixa = { acima_de = 100_000, entrada = 0.50, saida = 2.50 } }
+
+[modelos.haiku-5-5.preco]
+entrada = 0.10
+saida = 0.50
+faixa = { acima_de = 100_000, entrada = 0.50, saida = 2.50 }
+fonte = "https://platform.claude.com/docs/en/about-claude/pricing"
+conferido_em = 2026-11-20
 
 [modelos.sonnet-5-5]
 fornecedor = "anthropic"
 id = "claude-sonnet-5-5"
 contexto = 1_000_000
 saida_max = 128_000
-preco = { entrada = 2.00, saida = 10.00, cache_leitura = 0.10 }
+
+[modelos.sonnet-5-5.preco]
+entrada = 2.00
+saida = 10.00
+cache_leitura = 0.10
+fonte = "https://platform.claude.com/docs/en/about-claude/pricing"
+conferido_em = 2026-11-20
 
 [modelos.opus-5-5]
 fornecedor = "anthropic"
 id = "claude-opus-5-5"
 contexto = 1_000_000
 saida_max = 128_000
-preco = { entrada = 4.00, saida = 20.00, cache_leitura = 0.20 }
+
+[modelos.opus-5-5.preco]
+entrada = 4.00
+saida = 20.00
+cache_leitura = 0.20
+fonte = "https://platform.claude.com/docs/en/about-claude/pricing"
+conferido_em = 2026-11-20
 
 [modelos.fable-5-2]
 fornecedor = "anthropic"
 id = "claude-fable-5-2"
 contexto = 1_000_000
 saida_max = 128_000
-preco = { entrada = 8.00, saida = 40.00, cache_leitura = 0.20 }
 sem_retencao_zero = true  # exige retenção de 30 dias: fica fora de projeto de cliente com dado pessoal
+
+[modelos.fable-5-2.preco]
+entrada = 8.00
+saida = 40.00
+cache_leitura = 0.20
+fonte = "https://platform.claude.com/docs/en/about-claude/pricing"
+conferido_em = 2026-11-20
 
 [modelos.gemini-4-argon]
 fornecedor = "google"
 id = "gemini-4-argon"
 contexto = 1_048_576  # entrada e saída somadas
 saida_max = 65_536
-preco = { entrada = 4.00, saida = 20.00, cache_leitura = 0.20 }  # 2 / 10 só até 30/11/2026
+
+[modelos.gemini-4-argon.preco]  # 2 / 10 só até 30/11/2026: aqui já vale o preço de depois
+entrada = 4.00
+saida = 20.00
+cache_leitura = 0.20
+fonte = "https://ai.google.dev/gemini-api/docs/pricing"
+conferido_em = 2026-11-20
 
 [modelos.gemini-3-8-flash]
 fornecedor = "google"
 id = "gemini-3.8-flash"
 contexto = 1_048_576
 saida_max = 65_536
-preco = { entrada = 1.50, saida = 7.50, cache_leitura = 0.15 }  # 0,75 / 3,75 só até 31/12/2026
+
+[modelos.gemini-3-8-flash.preco]  # 0,75 / 3,75 só até 31/12/2026: aqui já vale o preço de depois
+entrada = 1.50
+saida = 7.50
+cache_leitura = 0.15
+fonte = "https://ai.google.dev/gemini-api/docs/pricing"
+conferido_em = 2026-11-20
 
 [modelos.grok-4-7]
 fornecedor = "xai"
@@ -77,6 +110,8 @@ saida = 6.00
 cache_leitura = 0.50
 # O xAI cobra a faixa longa "a partir de" 200 mil tokens de entrada; `acima_de` é estrito, daí o 199_999.
 faixa = { acima_de = 199_999, entrada = 4.00, saida = 12.00 }
+fonte = "https://docs.x.ai/developers/pricing"
+conferido_em = 2026-11-20
 
 [modelos.grok-4-3]
 fornecedor = "xai"
@@ -88,6 +123,8 @@ entrada = 1.25
 saida = 2.50
 cache_leitura = 0.20
 faixa = { acima_de = 199_999, entrada = 2.50, saida = 5.00 }
+fonte = "https://docs.x.ai/developers/pricing"
+conferido_em = 2026-11-20
 
 # OpenAI: a janela é de 1.050.000 tokens, mas a entrada máxima é de 922.000; o contexto aqui é a entrada.
 # Acima de 272 mil tokens de entrada, a entrada dobra e a saída sobe 1,5x na chamada inteira.
@@ -103,6 +140,8 @@ entrada = 2.00
 saida = 10.00
 cache_leitura = 0.10
 faixa = { acima_de = 272_000, entrada = 4.00, saida = 15.00 }
+fonte = "https://developers.openai.com/api/docs/models/gpt-6.2-sol"
+conferido_em = 2026-11-20
 
 [modelos.gpt-6-2-astra]
 fornecedor = "openai"
@@ -115,10 +154,14 @@ entrada = 8.00
 saida = 40.00
 cache_leitura = 0.40
 faixa = { acima_de = 272_000, entrada = 16.00, saida = 60.00 }
+fonte = "https://developers.openai.com/api/docs/models/gpt-6.2-astra"
+conferido_em = 2026-11-20
 
 # --- Papéis ------------------------------------------------------------------------------------------
 # O primeiro candidato é o titular; os outros, os substitutos, na ordem. "humano" encerra a lista: a tarefa
 # para com o rótulo precisa-humano.
+# Papel de revisor diz o que revisa (`pr` ou `seguranca`) e de quais autores (`para_autores`, por
+# fornecedor). Quem chama não escolhe o papel: `papel_de_revisao` acha o único que vale para o autor.
 
 [papeis.triagem]
 candidatos = ["haiku-5-5", "gemini-3-8-flash", "grok-4-3"]
@@ -136,13 +179,19 @@ candidatos = ["opus-5-5", "gpt-6-2-astra", "fable-5-2"]
 
 [papeis.revisor_de_claude]
 revisor = true
+revisa = "pr"
+para_autores = ["anthropic"]
 candidatos = ["gemini-4-argon", "grok-4-7", "gpt-6-2-astra"]
 
 [papeis.revisor_de_outro]
 revisor = true
+revisa = "pr"
+para_autores = ["google", "openai", "xai"]
 # a tabela do ADR diz "outro fornecedor que não seja o autor" no 2º substituto: aqui viram os três abaixo
 candidatos = ["opus-5-5", "fable-5-2", "gemini-4-argon", "grok-4-7", "gpt-6-2-astra"]
 
 [papeis.revisor_seguranca]
 revisor = true
+revisa = "seguranca"
+para_autores = ["anthropic", "google", "openai", "xai"]
 candidatos = ["gemini-4-argon", "opus-5-5", "grok-4-7"]
