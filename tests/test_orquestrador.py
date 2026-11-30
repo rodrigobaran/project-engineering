@@ -12,6 +12,7 @@ from fabrica.__main__ import main
 from fabrica.chamada import ErroTransitorio, Pedido, PrecisaHumano, Recusa, Resposta, SaidaTruncada
 from fabrica.custo import Livro, Registro, TetoAtingido, Tetos, Uso
 from fabrica.roteamento import ErroRoteamento, Tarefa
+from fabrica.transporte import RedirecionamentoRecusado
 
 ROTA = roteamento.carregar()
 AGORA = datetime(2026, 11, 20, 15, 0, tzinfo=UTC)
@@ -315,6 +316,22 @@ class TestChamada(Base):
             self.chamar(self.pedido(), cliente)  # máximo do Fable: 0,08 + 0,64 = 0,72
         self.assertEqual(cliente.chamadas, [])
         self.assertEqual(self.resultados()[-1], ("fable-5-2", "bloqueada_teto"))
+
+    def test_redirecionamento_para_sem_tentar_de_novo_nem_trocar(self):
+        cliente = ClienteFalso({"fable-5-2": [RedirecionamentoRecusado("HTTP 302"), self.ok()],
+                                "opus-5-5": [self.ok()]})
+        with self.assertRaises(RedirecionamentoRecusado):
+            self.chamar(self.pedido(), cliente)
+        self.assertEqual([m for m, _ in cliente.chamadas], ["fable-5-2"])
+        self.assertEqual(self.resultados(), [("fable-5-2", "erro")])
+
+    def test_redirecionamento_na_contagem_para_antes_de_gerar(self):
+        cliente = ClienteFalso({"fable-5-2": [self.ok()], "opus-5-5": [self.ok()]},
+                               contagens={"fable-5-2": RedirecionamentoRecusado("HTTP 302")})
+        with self.assertRaises(RedirecionamentoRecusado):
+            self.chamar(self.pedido(), cliente)
+        self.assertEqual((cliente.contados, cliente.chamadas), (["fable-5-2"], []))
+        self.assertEqual(self.resultados(), [("fable-5-2", "erro")])
 
     def test_429_espera_o_retry_after_e_tenta_de_novo(self):
         cliente = ClienteFalso({"fable-5-2": [ErroTransitorio("429", retry_after=3), self.ok()]})

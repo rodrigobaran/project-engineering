@@ -71,6 +71,7 @@ porque isso trocaria qualidade por orçamento sem ninguém ver.
 | Saída truncada no `max_saida` | Para sem trocar e paga: o limite do papel está errado, e outro modelo esconderia isso |
 | Limite de gasto do console (429 da Anthropic) | Para sem trocar: é um teto, não uma falha |
 | Outro erro (chave inválida, pedido malformado) | Para sem trocar: trocar de fornecedor esconderia o defeito |
+| Redirecionamento (3xx) | Para sem trocar e sem seguir: seguir levaria a chave da API a outro endereço |
 | Fornecedor sem cliente | O modelo é pulado, com o motivo |
 | Ninguém atende | `PrecisaHumano`, com o motivo de cada modelo |
 

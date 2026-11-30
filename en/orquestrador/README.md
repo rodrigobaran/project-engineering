@@ -1,4 +1,4 @@
-<!-- mirror of orquestrador/README.md sha256:eff0c4583c193dae459c08410922186763c9c8e0c98d3f2450d855fb84ed73c4; edit the Portuguese source first -->
+<!-- mirror of orquestrador/README.md sha256:05c343efcdc73c4b612f976d627b1fa2698267eb97a9c7a7b6deeb29d4aa6082; edit the Portuguese source first -->
 # Orchestrator
 
 The engine that takes a task from triage to merge, decided in ADR 0002
@@ -73,6 +73,7 @@ because that would trade quality for budget without anyone seeing it.
 | Output truncated at `max_saida` | Stops without switching, and pays: the role's limit is wrong, and another model would hide that |
 | Console spend limit (Anthropic's 429) | Stops without switching: it is a ceiling, not a failure |
 | Any other error (invalid key, malformed request) | Stops without switching: switching vendors would hide the defect |
+| Redirect (3xx) | Stops without switching and without following: following would carry the API key to another address |
 | Vendor without a client | The model is skipped, with the reason |
 | Nobody can serve | `PrecisaHumano`, with each model's reason |
 
