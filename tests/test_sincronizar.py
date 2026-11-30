@@ -1,4 +1,6 @@
+import hashlib
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -87,6 +89,96 @@ class TestConferir(Base):
 
     def test_sem_versao_e_erro(self):
         (self.pasta / "versao").unlink()
+        self.assertEqual(main(["conferir", str(self.proj)]), 2)
+
+
+class TestFimDeLinha(Base):
+    """Sincronizar no Windows (autocrlf) não pode quebrar a CI no Linux (revisão de 23/11/2026)."""
+
+    def setUp(self):
+        super().setUp()
+        self.fabrica = self.proj.parent / f"{self.proj.name}-fabrica"
+        for rel, dados in {"camadas/web-marketing.md": b"# camada\r\nlinha\r\n",
+                           "papeis/revisor.md": b"revise\r\ntudo\r\n",
+                           "papeis/dado.bin": b"\x00\r\n\x01",
+                           "padrao/NUCLEO.md": b"N1\r\nN2\r\n"}.items():
+            (self.fabrica / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.fabrica / rel).write_bytes(dados)
+        self.addCleanup(shutil.rmtree, self.fabrica)
+
+    def test_copia_em_lf_e_hash_igual_ao_do_lf(self):
+        s.sincronizar(self.proj, sha=SHA, fabrica=self.fabrica)
+        pasta = self.proj / ".fabrica"
+        self.assertEqual((pasta / "papeis" / "revisor.md").read_bytes(), b"revise\ntudo\n")
+        versao = json.loads((pasta / "versao").read_text(encoding="utf-8"))
+        self.assertEqual(versao["arquivos"]["padrao/NUCLEO.md"], hashlib.sha256(b"N1\nN2\n").hexdigest())
+        self.assertNotIn(b"\r", (pasta / "versao").read_bytes())
+
+    def test_checkout_em_crlf_ou_lf_nao_e_deriva(self):
+        s.sincronizar(self.proj, sha=SHA, fabrica=self.fabrica)
+        alvo = self.proj / ".fabrica" / "padrao" / "NUCLEO.md"
+        alvo.write_bytes(b"N1\r\nN2\r\n")  # o que o git do Windows põe no disco
+        self.assertTrue(s.conferir(self.proj).limpa)
+        alvo.write_bytes(b"N1\r\nN3\r\n")
+        self.assertEqual(s.conferir(self.proj).alterados, ("padrao/NUCLEO.md",))
+
+    def test_binario_fica_como_esta(self):
+        s.sincronizar(self.proj, sha=SHA, fabrica=self.fabrica)
+        self.assertEqual((self.proj / ".fabrica" / "papeis" / "dado.bin").read_bytes(), b"\x00\r\n\x01")
+
+    def test_a_fabrica_real_tem_o_mesmo_hash_em_crlf_e_em_lf(self):
+        for arquivo in sorted((s.RAIZ_FABRICA / "padrao").glob("*.md")):
+            with self.subTest(arquivo.name):
+                lf = arquivo.read_bytes().replace(b"\r\n", b"\n")
+                crlf = lf.replace(b"\n", b"\r\n")
+                self.assertEqual(s._normalizado(lf), s._normalizado(crlf))
+
+
+class TestConfinamento(Base):
+    """A sincronização escreve só dentro de `.fabrica/`."""
+
+    def test_camada_nao_pode_ser_caminho(self):
+        caminhos = ("../padrao/NUCLEO", "..\\\\padrao\\\\NUCLEO", "/etc/passwd")
+        for camada in (*caminhos, "Web-Marketing", "web-marketing.md"):
+            with self.subTest(camada):
+                self.toml.write_text(f'nome = "x"\nmodo = "desenvolvimento"\ncamada = "{camada}"\n', encoding="utf-8")
+                with self.assertRaises(s.ErroSincronizacao):
+                    s.sincronizar(self.proj, sha=SHA)
+
+    def link(self, link: Path, alvo: Path) -> None:
+        try:
+            link.symlink_to(alvo)
+        except (OSError, NotImplementedError) as e:
+            self.skipTest(f"este sistema não cria link simbólico sem privilégio: {e}")
+
+    def test_link_em_fabrica_e_erro_e_nada_e_escrito_fora(self):
+        fora = self.proj.parent / f"{self.proj.name}-fora.md"
+        fora.write_text("intacto\n", encoding="utf-8")
+        self.addCleanup(fora.unlink)
+        self.link(self.proj / ".fabrica" / "camada.md", fora)
+        with self.assertRaisesRegex(s.ErroSincronizacao, "link simbólico"):
+            s.sincronizar(self.proj, sha=SHA)
+        self.assertEqual(fora.read_text(encoding="utf-8"), "intacto\n")
+
+    def test_pasta_fabrica_como_link_e_erro(self):
+        outra = self.proj.parent / f"{self.proj.name}-outra"
+        outra.mkdir()
+        self.addCleanup(shutil.rmtree, outra)
+        (outra / "projeto.toml").write_text(self.toml.read_text(encoding="utf-8"), encoding="utf-8")
+        shutil.rmtree(self.proj / ".fabrica")
+        self.link(self.proj / ".fabrica", outra)
+        with self.assertRaisesRegex(s.ErroSincronizacao, "link simbólico"):
+            s.sincronizar(self.proj, sha=SHA)
+        self.assertEqual(sorted(p.name for p in outra.iterdir()), ["projeto.toml"])
+
+    def test_conferir_com_link_falha_com_codigo_2(self):
+        s.sincronizar(self.proj, sha=SHA)
+        alvo = self.proj / ".fabrica" / "camada.md"
+        fora = self.proj.parent / f"{self.proj.name}-copia.md"
+        fora.write_bytes(alvo.read_bytes())
+        self.addCleanup(fora.unlink)
+        alvo.unlink()
+        self.link(alvo, fora)
         self.assertEqual(main(["conferir", str(self.proj)]), 2)
 
 
