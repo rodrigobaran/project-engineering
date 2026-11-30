@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from fabrica import sincronizar as s
 from fabrica.__main__ import main
@@ -192,6 +193,35 @@ class TestConfinamento(Base):
         self.assertEqual(fora.read_text(encoding="utf-8"), "intacto\n")
         self.assertNotEqual(alvo.read_text(encoding="utf-8"), "intacto\n")
 
+    def juncao(self, link: Path, alvo: Path) -> None:
+        r = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(alvo)], capture_output=True, check=False)
+        if r.returncode != 0:
+            self.skipTest("não consegui criar a junction")
+        self.addCleanup(lambda: os.path.lexists(link) and os.rmdir(link))  # remove a junction, não o alvo
+
+    @unittest.skipUnless(os.name == "nt", "junction só existe no Windows")
+    def test_fabrica_como_junction_para_pasta_irma_e_erro(self):
+        """O caso que passava no Python 3.11: a junction aponta para dentro do próprio projeto."""
+        irma = self.proj / "outra"
+        irma.mkdir()
+        (irma / "projeto.toml").write_text(self.toml.read_text(encoding="utf-8"), encoding="utf-8")
+        (irma / "intacto.md").write_text("x\n", encoding="utf-8")
+        shutil.rmtree(self.proj / ".fabrica")
+        self.juncao(self.proj / ".fabrica", irma)
+        with self.assertRaisesRegex(s.ErroSincronizacao, "é um link"):
+            s.sincronizar(self.proj, sha=SHA)
+        # Como no Python 3.11, sem Path.is_junction: a resolução do caminho tem de bastar.
+        with mock.patch.object(Path, "is_junction", lambda _: False, create=True), \
+                self.assertRaisesRegex(s.ErroSincronizacao, "é um link"):
+            s.sincronizar(self.proj, sha=SHA)
+        self.assertEqual(sorted(p.name for p in irma.iterdir()), ["intacto.md", "projeto.toml"])
+
+    def test_temporario_nao_sobra_quando_a_troca_falha(self):
+        alvo = self.proj / ".fabrica" / "x.md"
+        with mock.patch.object(s.os, "replace", side_effect=OSError("negado")), self.assertRaises(OSError):
+            s._escrever(alvo, b"x")
+        self.assertEqual([p.name for p in (self.proj / ".fabrica").iterdir()], ["projeto.toml"])
+
     @unittest.skipUnless(os.name == "nt", "junction só existe no Windows")
     def test_junction_em_subpasta_e_erro(self):
         s.sincronizar(self.proj, sha=SHA)
@@ -199,12 +229,7 @@ class TestConfinamento(Base):
         outra.mkdir()
         self.addCleanup(shutil.rmtree, outra)
         shutil.rmtree(self.proj / ".fabrica" / "papeis")
-        r = subprocess.run(["cmd", "/c", "mklink", "/J", str(self.proj / ".fabrica" / "papeis"), str(outra)],
-                           capture_output=True, check=False)
-        if r.returncode != 0:
-            self.skipTest("não consegui criar a junction")
-        juncao = self.proj / ".fabrica" / "papeis"
-        self.addCleanup(lambda: os.path.lexists(juncao) and os.rmdir(juncao))  # remove a junction, não o alvo
+        self.juncao(self.proj / ".fabrica" / "papeis", outra)
         with self.assertRaisesRegex(s.ErroSincronizacao, "é um link"):
             s.sincronizar(self.proj, sha=SHA)
         self.assertEqual(list(outra.iterdir()), [])

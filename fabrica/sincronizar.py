@@ -70,27 +70,35 @@ def _e_link(caminho: Path) -> bool:
     return caminho.is_symlink() or bool(eh_juncao and eh_juncao())
 
 
-def _recusar_links(pasta: Path, onde: str, dentro_de: Path | None = None) -> None:
-    """Erro se `pasta`, ou qualquer coisa dentro dela, for link ou resolver para fora de `dentro_de`."""
-    limite = (dentro_de or pasta.parent).resolve()
-    if _e_link(pasta) or (pasta.exists() and not pasta.resolve().is_relative_to(limite)):
+def _recusar_links(pasta: Path, onde: str) -> None:
+    """Erro se `pasta`, ou qualquer coisa dentro dela, for link ou junction.
+
+    Cada caminho resolvido precisa ser exatamente o caminho esperado (a pasta pai resolvida mais o nome): uma
+    junction que aponte para uma pasta irmã muda o caminho resolvido e é pega mesmo no Python 3.11, que não
+    tem `Path.is_junction`.
+    """
+    esperado = pasta.parent.resolve() / pasta.name
+    if _e_link(pasta) or (pasta.exists() and pasta.resolve() != esperado):
         raise ErroSincronizacao(f"{onde} é um link; a sincronização não segue links")
     if not pasta.exists():
         return
-    real = pasta.resolve()
     for raiz, pastas, arquivos in os.walk(pasta, followlinks=False):
         for nome in pastas + arquivos:
             caminho = Path(raiz) / nome
-            if _e_link(caminho) or not caminho.resolve().is_relative_to(real):
-                rel = caminho.relative_to(pasta).as_posix()
-                raise ErroSincronizacao(f"{onde}/{rel} é um link; a sincronização não segue links")
+            rel = caminho.relative_to(pasta)
+            if _e_link(caminho) or caminho.resolve() != esperado / rel:
+                raise ErroSincronizacao(f"{onde}/{rel.as_posix()} é um link; a sincronização não segue links")
 
 
 def _escrever(alvo: Path, dados: bytes) -> None:
     """Escreve num temporário e troca pelo nome: nunca através do arquivo que estava lá (hard link)."""
     temporario = alvo.with_name(f".{alvo.name}.sincronizando")
-    temporario.write_bytes(dados)
-    os.replace(temporario, alvo)
+    try:
+        temporario.write_bytes(dados)
+        os.replace(temporario, alvo)
+    finally:
+        if temporario.exists():
+            temporario.unlink()
 
 
 def sha_da_fabrica(fabrica: Path = RAIZ_FABRICA) -> str:
