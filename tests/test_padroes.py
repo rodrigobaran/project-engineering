@@ -29,6 +29,11 @@ class TestPadroes(unittest.TestCase):
     def test_barra_invertida_do_windows(self):
         self.assertTrue(casa("scripts\\verificar", "scripts/verificar"))
 
+    def test_duas_estrelas_atravessam_quebra_de_linha(self):
+        self.assertTrue(casa("a\nb/AGENTS.md", "**/AGENTS.md"))
+        self.assertTrue(casa("docs/a\nb.md", "docs/**"))
+        self.assertTrue(casa(".github/a\nb", ".github/"))
+
     def test_caixa_so_e_ignorada_quando_pedido(self):
         self.assertFalse(casa("agents.md", "AGENTS.md"))
         self.assertTrue(casa("agents.md", "AGENTS.md", ignorar_caixa=True))

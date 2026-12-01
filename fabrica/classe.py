@@ -5,8 +5,8 @@ declarar uma classe antes do código existir; vale a mais severa entre a declara
 
 - A: toca caminho de portão (fixo para todo projeto), gatilho de ADR (N6), caminho A do projeto, ou
   remove ou move um arquivo de teste.
-- C: todos os arquivos casam os padrões C (documentação, por padrão).
-- B: o resto.
+- C: todos os arquivos casam os padrões C (documentação, por padrão) e nenhum é arquivo de teste.
+- B: o resto. Editar teste é sempre B, mesmo dentro de `docs/` ou de um caminho C do projeto.
 
 Na dúvida, o cálculo erra para cima: padrões de A casam sem diferenciar maiúsculas, padrões de C
 diferenciam, um rename conta a origem e o destino, e status desconhecido do git é erro, não B.
@@ -22,22 +22,31 @@ from .projeto import Projeto
 
 ORDEM = {"C": 0, "B": 1, "A": 2}
 
-# Caminhos dos próprios portões e das instruções que os agentes leem. Valem em todo projeto, e o
-# projeto não consegue removê-los: o `projeto.toml` mora em `.fabrica/`, que também é portão.
+# Caminhos dos próprios portões e das instruções e configurações que os agentes leem. Valem em todo
+# projeto, e o projeto não consegue removê-los: o `projeto.toml` mora em `.fabrica/`, que também é portão.
+# Instrução e configuração de agente valem em qualquer pasta: os agentes leem as de subpasta também.
 PORTOES = (
     ".github/",
     ".fabrica/",
     "**/AGENTS.md",
     "**/CLAUDE.md",
+    "**/CLAUDE.local.md",
     "**/GEMINI.md",
-    ".claude/",
-    ".codex/",
-    ".gemini/",
-    ".cursor/",
+    "**/.claude/",
+    "**/.codex/",
+    "**/.gemini/",
+    "**/.cursor/",
+    "**/.cursorrules",
+    "**/.mcp.json",  # servidores MCP: o agente passa a rodar o comando que estiver ali
     "CODEOWNERS",
     "docs/CODEOWNERS",
     "scripts/verificar",
     "scripts/testar",
+    # O que o git ou a máquina de quem trabalha executa ou reinterpreta sem ninguém pedir.
+    "**/.gitattributes",  # fim de linha, filtros e `diff=`: muda o que o diff e o hash mostram
+    "**/.gitmodules",  # o endereço de onde vem o código de um submódulo
+    "**/.pre-commit-config.yaml",  # comandos que rodam a cada commit
+    "**/.husky/",
 )
 
 # Gatilho de ADR (N6): dependência, versão de runtime, registro de pacotes e deploy. Conservador:
@@ -69,6 +78,31 @@ GATILHOS_ADR = (
     "**/compose.yml",
     "**/compose.yaml",
     "**/wrangler.toml",
+    # Outros ecossistemas: os projetos de hoje são Python e web, mas o padrão desce para todos.
+    "**/go.mod",
+    "**/go.sum",
+    "**/Cargo.toml",
+    "**/Cargo.lock",
+    "**/Gemfile",
+    "**/Gemfile.lock",
+    "**/*.gemspec",
+    "**/composer.json",
+    "**/composer.lock",
+    "**/setup.py",
+    "**/setup.cfg",
+    "**/environment.yml",
+    "**/pom.xml",
+    "**/build.gradle",
+    "**/build.gradle.kts",
+    "**/deno.json",
+    "**/deno.lock",
+    "**/.yarnrc",
+    "**/.yarnrc.yml",
+    "**/pip.conf",
+    "**/netlify.toml",
+    "**/vercel.json",
+    "**/fly.toml",
+    "**/Procfile",
 )
 
 # Arquivos de teste. Editar teste é B e o revisor procura enfraquecimento; remover ou mover é A.
@@ -111,12 +145,15 @@ class Resultado:
 
 
 def _classe_do_caminho(caminho: str, projeto: Projeto) -> tuple[str, str]:
+    """A ordem é a precedência: portão, gatilho de ADR, caminho A do projeto, teste (nunca C), C, B."""
     if casa_algum(caminho, PORTOES, ignorar_caixa=True):
         return "A", "caminho de portão"
     if casa_algum(caminho, GATILHOS_ADR, ignorar_caixa=True):
         return "A", "gatilho de ADR (N6)"
     if casa_algum(caminho, projeto.classe_a, ignorar_caixa=True):
         return "A", "caminho A do projeto"
+    if _eh_teste(caminho):
+        return "B", "edita arquivo de teste (nunca é C)"
     if casa_algum(caminho, C_PADRAO + projeto.classe_c):
         return "C", "documentação ou caminho C do projeto"
     return "B", "muda código fora dos caminhos A"

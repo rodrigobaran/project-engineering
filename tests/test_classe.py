@@ -39,6 +39,19 @@ class TestClasse(unittest.TestCase):
         self.assertEqual(self.c(m("src/AGENTS.md")), "A")
         self.assertEqual(self.c(m("docs/sub/CLAUDE.md")), "A")
 
+    def test_configuracao_de_agente_e_do_git_e_portao_em_qualquer_pasta(self):
+        for f in ("CLAUDE.local.md", "src/CLAUDE.local.md", ".mcp.json", "app/.mcp.json", ".cursorrules",
+                  "web/.cursorrules", "pacote/.claude/settings.json", "sub/.codex/config.toml",
+                  "sub/.gemini/settings.json", "sub/.cursor/rules/a.mdc", ".gitattributes", "docs/.gitattributes",
+                  ".gitmodules", ".pre-commit-config.yaml", ".husky/pre-commit", "web/.husky/pre-push"):
+            self.assertEqual(self.c(m(f), VAZIO), "A", f)
+
+    def test_quebra_de_linha_no_caminho_nao_escapa_do_portao(self):
+        # O git aceita quebra de linha no nome. Sem DOTALL, `**` parava nela e o arquivo caía em C ou B.
+        for f in ("a\nb/AGENTS.md", "docs\n/CLAUDE.md", ".github/work\nflows/ci.yml", "x\ny/package.json",
+                  "src/publicacao/a\nb.py"):
+            self.assertEqual(self.c(m(f)), "A", repr(f))
+
     def test_portao_casa_sem_diferenciar_caixa(self):
         self.assertEqual(self.c(m("agents.md")), "A")
         self.assertEqual(self.c(m(".GitHub/workflows/ci.yml")), "A")
@@ -49,6 +62,13 @@ class TestClasse(unittest.TestCase):
                   "yarn.lock", "uv.lock", "poetry.lock", ".nvmrc", ".python-version", ".npmrc",
                   "requirements-dev.txt", "compose.yaml"):
             self.assertEqual(self.c(m(f)), "A", f)
+
+    def test_gatilho_de_adr_de_outros_ecossistemas(self):
+        for f in ("go.mod", "svc/go.sum", "Cargo.toml", "crates/x/Cargo.lock", "Gemfile", "Gemfile.lock",
+                  "lib.gemspec", "composer.json", "composer.lock", "setup.py", "setup.cfg", "environment.yml",
+                  "pom.xml", "app/build.gradle", "build.gradle.kts", "deno.json", "deno.lock", ".yarnrc.yml",
+                  "pip.conf", "netlify.toml", "vercel.json", "fly.toml", "Procfile"):
+            self.assertEqual(self.c(m(f), VAZIO), "A", f)
 
     def test_caminho_a_do_projeto_sem_diferenciar_caixa(self):
         self.assertEqual(self.c(m("src/publicacao/linkedin.py")), "A")
@@ -64,6 +84,19 @@ class TestClasse(unittest.TestCase):
 
     def test_codigo_comum_e_b(self):
         self.assertEqual(self.c(m("src/rascunho.py")), "B")
+
+    def test_teste_nunca_e_c(self):
+        # Dentro de docs/, em caminho C do projeto ou com extensão de documentação, editar teste continua B.
+        projeto_c = Projeto(nome="exemplo", modo="desenvolvimento", camada="web-marketing",
+                            classe_c=("tests/**", "exemplos/**"))
+        for f in ("docs/tests/test_a.py", "tests/test_b.py", "exemplos/conftest.py", "docs/a.spec.md",
+                  "tests/dados.md"):
+            self.assertEqual(self.c(m(f), projeto_c), "B", f)
+        self.assertEqual(self.c(m("docs/guia.md", "tests/test_b.py"), projeto_c), "B")
+        self.assertEqual(self.c(m("docs/guia.md"), projeto_c), "C")
+
+    def test_teste_em_caminho_a_continua_a(self):
+        self.assertEqual(self.c(m("src/publicacao/test_linkedin.py")), "A")
 
     def test_editar_teste_e_b(self):
         self.assertEqual(self.c(m("tests/test_rascunho.py")), "B")

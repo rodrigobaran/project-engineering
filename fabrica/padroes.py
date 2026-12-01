@@ -8,6 +8,8 @@ Regras:
 - Caminhos são sempre relativos à raiz do repositório, com `/`.
 - `ignorar_caixa=True` casa sem diferenciar maiúsculas: no Windows e no macOS, `agents.md` e
   `AGENTS.md` são o mesmo arquivo.
+- O nome pode ter quebra de linha (o git aceita): `**` atravessa a quebra, para que `a\nb/AGENTS.md` não
+  escape de um padrão `**/AGENTS.md`.
 """
 from __future__ import annotations
 
@@ -38,7 +40,7 @@ def _compilar(padrao: str, ignorar_caixa: bool) -> re.Pattern[str]:
         else:
             partes.append(re.escape(c))
             i += 1
-    return re.compile("".join(partes) + r"\Z", re.IGNORECASE if ignorar_caixa else 0)
+    return re.compile("".join(partes) + r"\Z", re.DOTALL | (re.IGNORECASE if ignorar_caixa else 0))
 
 
 def normalizar(caminho: str) -> str:
