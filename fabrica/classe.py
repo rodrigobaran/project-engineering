@@ -42,7 +42,11 @@ PORTOES = (
     "**/.windsurfrules",
     "**/.windsurf/",
     "**/.clinerules/",
-    "**/.vscode/",  # mcp.json, tasks.json e settings.json: o editor roda comando e servidor MCP dali
+    # .vscode: só as configurações (mcp.json, tasks.json, settings.json, launch.json...) e a própria entrada;
+    # snippet e README da pasta continuam B ou C.
+    "**/.vscode",
+    "**/.vscode/*.json",
+    "**/*.code-workspace",  # aceita tarefas que rodam ao abrir a pasta
     "**/.mcp.json",  # servidores MCP: o agente passa a rodar o comando que estiver ali
     "CODEOWNERS",
     "docs/CODEOWNERS",

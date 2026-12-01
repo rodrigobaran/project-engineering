@@ -54,9 +54,14 @@ class TestClasse(unittest.TestCase):
 
     def test_configuracao_que_o_editor_ou_o_build_executa_e_portao(self):
         for f in (".windsurf/rules/revisao.md", ".vscode/mcp.json", ".vscode/tasks.json", "app/.vscode/settings.json",
+                  ".vscode", "projeto.code-workspace", "docs/projeto.code-workspace",
                   ".devcontainer/devcontainer.json", ".devcontainer.json", ".envrc", ".cargo/config.toml",
                   "crates/x/.cargo/config.toml"):
             self.assertEqual(self.c(m(f), VAZIO), "A", f)
+
+    def test_vscode_que_nao_e_configuracao_nao_vira_a(self):
+        self.assertEqual(self.c(m(".vscode/README.md"), VAZIO), "C")
+        self.assertEqual(self.c(m(".vscode/python.code-snippets"), VAZIO), "B")
 
     def test_link_com_o_nome_da_pasta_de_portao_e_portao(self):
         # Um link simbólico `.claude` (para docs/payload) é a entrada `.claude` no diff, sem barra.
