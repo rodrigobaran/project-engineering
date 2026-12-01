@@ -130,6 +130,9 @@ class TestEnvio(unittest.TestCase):
             self.conferir()
         with mock.patch.dict(os.environ, {envio.VARIAVEL_SUBMODULO: "1"}):
             self.assertEqual(self.conferir(), [])  # conferido à mão: o nome ainda é conferido, e passa
+        self.git("config", "submodule.sub.ignore", "all")  # não esconde a mudança do diff
+        with self.assertRaisesRegex(termos.ErroTermos, "submódulo"):
+            self.conferir()
 
     def test_lista_com_bom(self):
         self.lista_arquivo.write_text(TERMO + "\n", encoding="utf-8-sig")
@@ -238,13 +241,13 @@ class TestEnvio(unittest.TestCase):
         lista = termos.carregar("Joãozinho")
         blob = subprocess.run(["git", "-C", str(self.raiz), "hash-object", "-w", "--stdin"], input=b"limpo",
                               capture_output=True, check=True).stdout.decode().strip()
-        indice = f"100644 {blob}\t".encode() + "pasta/joãozinho.txt".encode("cp1252") + b"\0"
+        indice = f"100644 {blob}\t".encode() + "pastá/".encode() + "joãozinho.txt".encode("cp1252") + b"\0"
         subprocess.run(["git", "-C", str(self.raiz), "update-index", "--add", "-z", "--index-info"], input=indice,
                        capture_output=True, check=True)
         self.git("commit", "-q", "-m", "nome antigo")
         envios = [("refs/heads/trabalho", self.sha("HEAD"), "refs/heads/trabalho", "0" * 40)]
         [achado] = envio.conferir(self.raiz, envios, lista)
-        self.assertEqual(achado.onde, "pasta/joãozinho.txt")  # mostrado com o acento: a ocultação acha o termo
+        self.assertEqual(achado.onde, "pastá/joãozinho.txt")  # cada parte com o acento: a ocultação acha o termo
         self.assertNotIn("joao", termos.ocultar(achado.onde, lista).casefold())
 
     def test_entrada_do_gancho_e_utf8_mesmo_com_pagina_ansi(self):

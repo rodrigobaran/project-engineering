@@ -116,8 +116,9 @@ def _arquivos_do_commit(raiz: Path, commit: str, permitir_submodulo: bool = Fals
                         ) -> list[tuple[str, str, str | None]]:
     """(caminho, sha do blob) de cada arquivo que o commit cria ou muda, contra o primeiro pai (ou a raiz).
     Submódulo (modo 160000) volta sem blob: o commit dele não mora neste repositório; só o nome é conferido."""
+    # --ignore-submodules=none: com `submodule.<nome>.ignore=all`, a mudança do submódulo sumiria do diff.
     saida = _bytes(raiz, "diff-tree", "-r", "-z", "--root", "--no-commit-id", "--no-renames", "-m",
-                   "--first-parent", commit)
+                   "--first-parent", "--ignore-submodules=none", commit)
     campos = saida.split(b"\0")
     arquivos, i = [], 0
     while i + 1 < len(campos):
@@ -158,12 +159,15 @@ def _conferir_arvore(raiz: Path, arvore: str, leitor: _Leitor, lista: list[str])
 
 
 def _nome(bruto: bytes) -> str:
-    """O nome para mostrar: UTF-8, ou cp1252 quando não é UTF-8 válido (nome herdado do Windows). Assim a
-    ocultação da saída acha o termo no nome mostrado, com o acento no lugar."""
-    try:
-        return bruto.decode("utf-8")
-    except UnicodeDecodeError:
-        return bruto.decode("cp1252", errors="replace")
+    """O nome para mostrar: cada parte do caminho em UTF-8, ou em cp1252 quando não é UTF-8 válido (nome herdado
+    do Windows). Assim a ocultação da saída acha o termo em cada parte, com o acento no lugar."""
+    partes = []
+    for parte in bruto.split(b"/"):
+        try:
+            partes.append(parte.decode("utf-8"))
+        except UnicodeDecodeError:
+            partes.append(parte.decode("cp1252", errors="replace"))
+    return "/".join(partes)
 
 
 def _uma_vez(achados: list[Achado]) -> list[Achado]:
