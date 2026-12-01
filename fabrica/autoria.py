@@ -87,10 +87,10 @@ def ler_commits(raiz: Path, intervalo: str) -> list[Commit]:
 
 def _com_cru(c: Commit, objeto: bytes) -> Commit:
     cabecalho, _, mensagem = objeto.partition(b"\n\n")
-    encoding = ""
-    for linha in cabecalho.split(b"\n"):
-        if linha.startswith(b"encoding "):
-            encoding = linha[len(b"encoding "):].decode("utf-8", "replace").strip()
+    encodings = [linha[len(b"encoding "):].decode("utf-8", "replace").strip()
+                 for linha in cabecalho.split(b"\n") if linha.startswith(b"encoding ")]
+    # O git usa o primeiro cabeçalho; um segundo só serve para enganar quem lê o último. Dois é violação.
+    encoding = encodings[0] if len(encodings) == 1 else ", ".join(f"duplicado: {e}" for e in encodings)
     cru = mensagem.replace(b"\0", b"\n").decode("utf-8", "replace")
     return Commit(c.sha, c.autor, c.email_autor, c.committer, c.email_committer, c.mensagem, c.trailers, cru,
                   encoding, b"\0" in mensagem)

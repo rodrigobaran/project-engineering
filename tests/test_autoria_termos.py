@@ -249,6 +249,19 @@ class TestRepositorioReal(unittest.TestCase):
         self.assertIn("encoding 'UTF-7'", saida)
         self.assertIn("agente@exemplo.invalid", saida)  # o cru achou o coautor que o log escondia
 
+    def test_dois_cabecalhos_encoding_falham(self):
+        # O git usa o primeiro (UTF-7); quem lesse o último (UTF-8) deixaria passar.
+        self._commit_cru(b"encoding UTF-7\nencoding UTF-8\n", b"feat: a\n\n+AAA-\n\nfim\n")
+        codigo, saida = self.rodar("autoria", str(self.raiz), "--intervalo", f"{self.base}..HEAD",
+                                   "--pessoa", PESSOA)
+        self.assertEqual(codigo, 1)
+        self.assertIn("duplicado: UTF-7", saida)
+
+    def test_encoding_utf8_em_qualquer_grafia_passa(self):
+        self._commit_cru(b"encoding utf-8\n", b"feat: a\n")
+        codigo, _ = self.rodar("autoria", str(self.raiz), "--intervalo", f"{self.base}..HEAD", "--pessoa", PESSOA)
+        self.assertEqual(codigo, 0)
+
     def test_nul_na_mensagem_falha_e_o_resto_e_conferido(self):
         self._commit_cru(b"", b"feat: a\n\0\nCo-authored-by: Agente <agente@exemplo.invalid>\n")
         codigo, saida = self.rodar("autoria", str(self.raiz), "--intervalo", f"{self.base}..HEAD",
