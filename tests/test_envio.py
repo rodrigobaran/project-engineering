@@ -59,7 +59,7 @@ class TestEnvio(unittest.TestCase):
 
     def conferir(self, ref="refs/heads/trabalho", remoto=None, sha=None):
         envios = [(ref, sha or self.sha("HEAD"), ref, remoto or "0" * 40)]
-        return envio.conferir(self.raiz, envios, self.lista, "origin")
+        return envio.conferir(self.raiz, envios, self.lista)
 
     def test_termo_no_conteudo_de_um_commit_novo(self):
         self.escrever("docs/cliente.md", f"proposta para a {TERMO}\n")
@@ -84,14 +84,16 @@ class TestEnvio(unittest.TestCase):
         lugares = [a.onde for a in self.conferir(ref="refs/heads/Padaria Exemplo")]
         self.assertIn("nome da ref", lugares)
 
-    def test_o_que_o_remoto_ja_tem_nao_e_conferido_de_novo(self):
+    def test_o_que_o_servidor_ja_tem_nao_e_conferido_de_novo(self):
         self.escrever("velho.md", f"{TERMO}\n")
         self.commit("velho")
-        self.git("update-ref", "refs/remotes/origin/trabalho", self.sha("HEAD"))
+        velho = self.sha("HEAD")
         self.escrever("novo.md", "limpo\n")
         self.commit("novo")
-        self.assertEqual(self.conferir(remoto=self.sha("HEAD~1")), [])
-        self.assertEqual(self.conferir(), [])  # branch nova: tudo que nenhuma ref remota alcança
+        self.assertEqual(self.conferir(remoto=velho), [])  # o servidor informou que já tem o "velho"
+        # Ref nova: as refs remotas guardadas na máquina não contam; a história inteira é conferida.
+        self.git("update-ref", "refs/remotes/origin/trabalho", velho)
+        self.assertEqual([a.onde for a in self.conferir()], ["velho.md"])
 
     def test_nul_no_comeco_nao_esconde_o_termo(self):
         self.escrever("imagem.bin", b"\0\1" + TERMO.encode())
@@ -110,31 +112,14 @@ class TestEnvio(unittest.TestCase):
         achados = self.conferir(ref="refs/tags/v1", sha=self.sha("v1"))
         self.assertEqual([a.onde[:3] for a in achados], ["tag"])
 
-    def test_commit_que_so_outro_remoto_tem_tambem_e_conferido(self):
-        self.escrever("privado.md", f"{TERMO}\n")
-        self.commit("só no remoto privado")
-        self.git("remote", "add", "privado", "https://exemplo.invalid/privado.git")
-        self.git("update-ref", "refs/remotes/privado/trabalho", self.sha("HEAD"))
-        self.assertEqual([a.onde for a in self.conferir()], ["privado.md"])
+    def test_git_replace_nao_engana(self):
+        def guardar(dados):
+            return subprocess.run(["git", "-C", str(self.raiz), "hash-object", "-w", "--stdin"], input=dados,
+                                  capture_output=True, check=True).stdout.decode().strip()
 
-    def test_ref_para_blob_ou_arvore_e_conferida(self):
-        blob = subprocess.run(["git", "-C", str(self.raiz), "hash-object", "-w", "--stdin"],
-                              input=TERMO.encode(), capture_output=True, check=True).stdout.decode().strip()
-        self.assertEqual([a.onde[:4] for a in self.conferir(ref="refs/tags/limpa", sha=blob)], ["blob"])
-        self.escrever("docs/x.md", f"{TERMO}\n")
-        self.git("add", "-A")
-        arvore = self.git("write-tree").strip()
-        self.assertEqual([a.onde for a in self.conferir(ref="refs/tags/arvore", sha=arvore)], ["docs/x.md"])
-
-    def test_pushurl_diferente_confere_a_historia_inteira(self):
-        # O fetch vem do servidor privado; o push vai para o público. As refs de origin não dizem o que o
-        # destino tem.
-        self.escrever("privado.md", f"{TERMO}\n")
-        self.commit("só no privado")
-        self.git("update-ref", "refs/remotes/origin/trabalho", self.sha("HEAD"))
-        self.assertEqual(self.conferir(), [])  # mesmo endereço: o destino já tem
-        self.git("remote", "set-url", "--push", "origin", "https://exemplo.invalid/outro.git")
-        self.assertEqual([a.onde for a in self.conferir()], ["privado.md"])
+        sujo, limpo = guardar(TERMO.encode()), guardar(b"limpo")
+        self.git("replace", sujo, limpo)
+        self.assertEqual([a.onde[:4] for a in self.conferir(ref="refs/tags/x", sha=sujo)], ["blob"])
 
     def test_submodulo_nao_derruba_e_o_nome_e_conferido(self):
         sha = self.base

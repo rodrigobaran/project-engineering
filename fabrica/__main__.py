@@ -94,7 +94,7 @@ def _pre_push(a: argparse.Namespace) -> int:
     lista = envio.carregar_lista(raiz, a.lista)
     try:
         envios = envio.envios_da_base(raiz, a.base) if a.base else envio.envios_da_entrada(sys.stdin.read())
-        achados = envio.conferir(raiz, envios, lista, a.remoto)
+        achados = envio.conferir(raiz, envios, lista)
     except Exception as e:  # a mensagem pode citar a branch: passa pela lista antes de sair
         raise termos.ErroTermos(termos.ocultar_mensagem(_mostravel(f"{type(e).__name__}: {e}"), lista)) from None
     for x in achados:

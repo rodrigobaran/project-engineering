@@ -9,9 +9,10 @@ antes do `git push`, sobre exatamente o que vai subir:
 - o nome e o conteúdo de cada arquivo que algum desses commits cria ou muda, em cada versão, inclusive os
   que um commit seguinte apaga.
 
-"Commit novo" é o que o remoto de destino ainda não tem: com o sha do remoto, `remoto..local`; numa ref nova,
-tudo o que as refs daquele remoto não alcançam (um commit que só outro remoto conhece também sobe). Conteúdo
-binário também é lido: um NUL no começo não esconde um termo depois dele.
+"Commit novo" é o que o destino ainda não tem: com o sha que o servidor informou, `remoto..local`; numa ref
+nova, a história inteira, porque as refs remotas guardadas na máquina podem ser velhas ou de outro servidor.
+Conteúdo binário também é lido: um NUL no começo não esconde um termo depois dele. Substituições
+(`git replace`) são ignoradas, como o push ignora.
 
 A lista vem de um arquivo fora do repositório (`--lista`, ou `FABRICA_TERMOS_ARQUIVO`), ou da variável
 `TERMOS_PROIBIDOS`. Arquivo de lista dentro do repositório é recusado: ele seria commitado junto. Sem lista,
@@ -35,6 +36,8 @@ from . import git, termos
 from .termos import Achado, ErroTermos
 
 VARIAVEL_ARQUIVO = "FABRICA_TERMOS_ARQUIVO"
+# O push manda o objeto original, mesmo com `git replace`; a conferência precisa ler o mesmo objeto.
+_SEM_SUBSTITUICAO = ("--no-replace-objects",)
 _ZERO = "0" * 40
 
 
@@ -56,7 +59,8 @@ def carregar_lista(raiz: Path, arquivo: str | None, ambiente: dict | None = None
 
 def _bytes(raiz: Path, *args: str) -> bytes:
     try:
-        r = subprocess.run(["git", "-C", str(raiz), *args], capture_output=True, check=False)
+        r = subprocess.run(["git", *_SEM_SUBSTITUICAO, "-C", str(raiz), *args], capture_output=True,
+                           check=False)
     except OSError as e:
         raise git.ErroGit(f"o git não pôde ser executado: {e}") from e
     if r.returncode != 0:
@@ -64,32 +68,15 @@ def _bytes(raiz: Path, *args: str) -> bytes:
     return r.stdout
 
 
-def commits_novos(raiz: Path, local: str, remoto: str | None, nome_remoto: str | None) -> list[str]:
-    """Os commits que o push leva: os que o remoto de destino ainda não tem.
+def commits_novos(raiz: Path, local: str, remoto: str | None) -> list[str]:
+    """Os commits que o push leva.
 
-    Com o sha do remoto, `remoto..local`. Numa ref nova, tudo o que as refs **daquele** remoto não alcançam: um
-    commit que só outro remoto (um privado, por exemplo) conhece também sobe, e precisa ser conferido. Push
-    para um endereço sem remoto configurado confere a história inteira."""
-    if remoto and set(remoto) != {"0"}:
-        faixa = [f"{remoto}..{local}"]
-    elif nome_remoto and _remoto_configurado(raiz, nome_remoto):
-        faixa = [local, "--not", f"--remotes={nome_remoto}"]
-    else:
-        faixa = [local]
+    Com o sha do remoto (o git o recebe do próprio servidor, na negociação do push), `remoto..local`. Numa ref
+    nova, a história inteira de `local`: as refs remotas guardadas na máquina podem ser velhas, ou de outro
+    servidor (um `set-url` não as apaga), e um commit que elas alcançam não está, por isso, no destino."""
+    faixa = [f"{remoto}..{local}"] if remoto and set(remoto) != {"0"} else [local]
     saida = _bytes(raiz, "rev-list", *faixa, "--")
     return [linha.decode("ascii") for linha in saida.split() if linha]
-
-
-def _remoto_configurado(raiz: Path, nome: str) -> bool:
-    """O remoto existe, e as refs dele dizem o que o destino tem: o push vai para o mesmo endereço do fetch.
-    Com `pushurl` diferente do `url`, as refs locais são do servidor do fetch, não do destino."""
-    if nome.startswith("-") or "/" in nome or ":" in nome:
-        return False
-    if nome not in _bytes(raiz, "remote").decode("utf-8", "replace").split():
-        return False
-    urls = _bytes(raiz, "remote", "get-url", "--all", nome).split()
-    envio = _bytes(raiz, "remote", "get-url", "--push", "--all", nome).split()
-    return sorted(urls) == sorted(envio)
 
 
 class _Leitor:
@@ -97,7 +84,8 @@ class _Leitor:
 
     def __init__(self, raiz: Path):
         try:
-            self._p = subprocess.Popen(["git", "-C", str(raiz), "cat-file", "--batch"], stdin=subprocess.PIPE,
+            self._p = subprocess.Popen(["git", *_SEM_SUBSTITUICAO, "-C", str(raiz), "cat-file", "--batch"],
+                                       stdin=subprocess.PIPE,
                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         except OSError as e:
             raise git.ErroGit(f"o git não pôde ser executado: {e}") from e
@@ -161,8 +149,7 @@ def _texto(dados: bytes) -> str:
     return dados.replace(b"\0", b"\n").decode("utf-8", errors="replace")
 
 
-def conferir(raiz: Path, envios: list[tuple[str, str, str, str]], lista: list[str],
-             nome_remoto: str | None = None) -> list[Achado]:
+def conferir(raiz: Path, envios: list[tuple[str, str, str, str]], lista: list[str]) -> list[Achado]:
     """`envios`: (ref local, sha local, ref remota, sha remoto), como o git passa ao pre-push.
 
     Confere o nome de cada ref, o objeto de cada tag anotada (nome, mensagem, quem marcou), cada commit novo
@@ -189,7 +176,7 @@ def conferir(raiz: Path, envios: list[tuple[str, str, str, str]], lista: list[st
             if tipo == "tree":
                 achados += _conferir_arvore(raiz, alvo, leitor, lista)
                 continue
-            commits += [c for c in commits_novos(raiz, alvo, sha_remoto, nome_remoto) if c not in commits]
+            commits += [c for c in commits_novos(raiz, alvo, sha_remoto) if c not in commits]
         vistos: set[str] = set()
         for commit in commits:
             _, objeto = leitor.ler(commit)
