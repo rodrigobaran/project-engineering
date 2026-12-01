@@ -56,7 +56,8 @@ class TestClasse(unittest.TestCase):
         for f in (".windsurf/rules/revisao.md", ".vscode/mcp.json", ".vscode/tasks.json", "app/.vscode/settings.json",
                   ".vscode", "projeto.code-workspace", "docs/projeto.code-workspace",
                   ".devcontainer/devcontainer.json", ".devcontainer.json", ".envrc", ".cargo/config.toml",
-                  "crates/x/.cargo/config.toml"):
+                  "crates/x/.cargo/config.toml", ".pnpmfile.cjs", "docs/.pnpmfile.mjs", "tox.ini", "docs/tox.ini",
+                  "tox.toml", ".mvn/extensions.xml"):
             self.assertEqual(self.c(m(f), VAZIO), "A", f)
 
     def test_vscode_que_nao_e_configuracao_nao_vira_a(self):

@@ -61,6 +61,11 @@ PORTOES = (
     "**/.devcontainer.json",
     "**/.envrc",  # o direnv roda ao entrar na pasta
     "**/.cargo/",  # config.toml troca o executável do build (rustc-wrapper), também na CI
+    "**/.pnpmfile.cjs",  # roda JavaScript na instalação, mesmo com --ignore-scripts
+    "**/.pnpmfile.mjs",
+    "**/tox.ini",  # commands: o que a CI roda como teste
+    "**/tox.toml",
+    "**/.mvn/",  # extensions.xml carrega extensão no build do Maven
     # CI de outros serviços: o mesmo risco do `.github/`, para o projeto que usar um deles.
     "**/.gitlab-ci.yml",
     ".gitlab/",

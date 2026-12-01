@@ -1,4 +1,4 @@
-<!-- mirror of padrao/CLASSES.md sha256:d0484a0c4c91040f4ca1e637ccc09f8facb9a1425f3e958f9d3711ff35d590db; edit the Portuguese source first -->
+<!-- mirror of padrao/CLASSES.md sha256:058e1f3a1f0a1ed22ccb7d50864052fd6b38cb3b2dd427df6a2e33a91fb284ca; edit the Portuguese source first -->
 # Risk classes
 
 The class decides whether Rodrigo is called in. That is why it is computed from the diff, by rule
@@ -19,7 +19,7 @@ in any folder: `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`
 this rule, it would be C for being `.md`. Also gates, in any folder, are the files that git or the
 developer's machine run or reinterpret on their own (`.gitattributes`, `.gitmodules`,
 `.pre-commit-config.yaml`, `.husky/`, the `.json` files in `.vscode/`, `*.code-workspace`, `.devcontainer/`,
-`.envrc` and `.cargo/`) and other
+`.envrc`, `.cargo/`, `.pnpmfile.*`, `tox.ini`, `tox.toml` and `.mvn/`) and other
 services' CI (`.gitlab-ci.yml`, `.circleci/`,
 `azure-pipelines*.yml`, `Jenkinsfile`, `.buildkite/`, `bitbucket-pipelines.yml`, `.travis.yml`,
 `.woodpecker/`). A gate folder also counts as the entry itself: a symbolic link named `.claude` is a gate.
