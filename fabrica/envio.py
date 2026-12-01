@@ -37,6 +37,7 @@ from . import git, termos
 from .termos import Achado, ErroTermos
 
 VARIAVEL_ARQUIVO = "FABRICA_TERMOS_ARQUIVO"
+VARIAVEL_SUBMODULO = "FABRICA_PERMITIR_SUBMODULO"  # 1: o responsável conferiu o submódulo à mão
 # O push manda o objeto original, mesmo com `git replace`; a conferência precisa ler o mesmo objeto.
 _SEM_SUBSTITUICAO = ("--no-replace-objects",)
 _ZERO = "0" * 40
@@ -46,13 +47,13 @@ def carregar_lista(raiz: Path, arquivo: str | None, ambiente: dict | None = None
     ambiente = os.environ if ambiente is None else ambiente
     arquivo = arquivo or ambiente.get(VARIAVEL_ARQUIVO) or None
     if arquivo is None:
-        return termos.carregar(ambiente.get(termos.VARIAVEL))
+        return termos.carregar((ambiente.get(termos.VARIAVEL) or "").lstrip("\ufeff") or None)
     caminho = Path(arquivo).expanduser().resolve()
     repo = raiz.resolve()
     if caminho == repo or repo in caminho.parents:
         raise ErroTermos("a lista de termos está dentro do repositório e seria commitada: guarde-a fora dele")
     try:
-        texto = caminho.read_text(encoding="utf-8")
+        texto = caminho.read_text(encoding="utf-8-sig")  # o BOM do Bloco de Notas grudaria no primeiro termo
     except OSError as e:
         raise ErroTermos(f"não consegui ler a lista de termos ({type(e).__name__})") from e
     return termos.carregar(texto)
@@ -111,7 +112,8 @@ class _Leitor:
             raise git.ErroGit(f"git cat-file terminou com {self._p.returncode}")
 
 
-def _arquivos_do_commit(raiz: Path, commit: str) -> list[tuple[str, str, str | None]]:
+def _arquivos_do_commit(raiz: Path, commit: str, permitir_submodulo: bool = False
+                        ) -> list[tuple[str, str, str | None]]:
     """(caminho, sha do blob) de cada arquivo que o commit cria ou muda, contra o primeiro pai (ou a raiz).
     Submódulo (modo 160000) volta sem blob: o commit dele não mora neste repositório; só o nome é conferido."""
     saida = _bytes(raiz, "diff-tree", "-r", "-z", "--root", "--no-commit-id", "--no-renames", "-m",
@@ -129,8 +131,12 @@ def _arquivos_do_commit(raiz: Path, commit: str) -> list[tuple[str, str, str | N
             continue
         if modo == b"160000":
             # Com `push.recurseSubmodules`, o push leva os commits do submódulo junto, e eles não passam por aqui.
-            raise ErroTermos("o envio muda um submódulo; os commits dele não são conferidos aqui. Confira o "
-                             "submódulo à mão e suba com --recurse-submodules=no")
+            if not permitir_submodulo:
+                raise ErroTermos("o envio muda um submódulo, e os commits dele não são conferidos aqui (com "
+                                 "push.recurseSubmodules eles subiriam junto). Confira o submódulo à mão e, só "
+                                 f"então, suba com {VARIAVEL_SUBMODULO}=1")
+            arquivos.append((_nome(caminho), _texto(caminho), None))  # o nome é conferido; o commit, não
+            continue
         arquivos.append((_nome(caminho), _texto(caminho), None if set(blob) == {"0"} else blob))
     return arquivos
 
@@ -217,7 +223,8 @@ def conferir(raiz: Path, envios: list[tuple[str, str, str, str]], lista: list[st
         for commit in commits:
             _, objeto = leitor.ler(commit)
             achados += _uma_vez(termos.procurar(f"commit {commit[:7]}", _texto(objeto), lista))
-            for caminho, nome_lido, blob in _arquivos_do_commit(raiz, commit):
+            permitir = os.environ.get(VARIAVEL_SUBMODULO) == "1"
+            for caminho, nome_lido, blob in _arquivos_do_commit(raiz, commit, permitir):
                 # O nome também é lido em UTF-8 e cp1252: um nome herdado do Windows tem o acento num byte só.
                 achados += [Achado(caminho, 0, a.termo) for a in _uma_vez(termos.procurar(caminho, nome_lido, lista))]
                 if blob is None or blob in vistos:

@@ -128,6 +128,14 @@ class TestEnvio(unittest.TestCase):
         self.git("commit", "-q", "-m", "submódulo")
         with self.assertRaisesRegex(termos.ErroTermos, "submódulo"):
             self.conferir()
+        with mock.patch.dict(os.environ, {envio.VARIAVEL_SUBMODULO: "1"}):
+            self.assertEqual(self.conferir(), [])  # conferido à mão: o nome ainda é conferido, e passa
+
+    def test_lista_com_bom(self):
+        self.lista_arquivo.write_text(TERMO + "\n", encoding="utf-8-sig")
+        lista = envio.carregar_lista(self.raiz, str(self.lista_arquivo), {})
+        self.assertEqual(lista, self.lista)
+        self.assertEqual(envio.carregar_lista(self.raiz, None, {termos.VARIAVEL: "\ufeff" + TERMO}), self.lista)
 
     def test_ref_com_nome_em_cp1252(self):
         lista = termos.carregar("Joãozinho")
