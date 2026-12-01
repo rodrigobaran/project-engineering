@@ -181,7 +181,13 @@ def _roteamento(a: argparse.Namespace) -> int:
     print(f"Entrada de {a.tokens} tokens; autor: {a.autor or '-'}; dado pessoal de cliente: "
           f"{'sim' if a.dado_pessoal else 'não'}")
     for nome, papel in r.papeis.items():
-        autor = a.autor or ("anthropic" if papel.revisor else None)
+        autor = a.autor
+        if papel.revisor:
+            if autor is None:
+                autor = papel.para_autores[0] if papel.para_autores else "anthropic"
+            elif papel.para_autores and autor not in papel.para_autores:
+                print(f"\n{nome}: não revisa PR de {autor}")
+                continue
         e = roteamento.escolher(r, nome, roteamento.Tarefa(a.tokens, autor, a.dado_pessoal))
         ordem = [m.chave + (f" ({r.executor(m)})" if papel.agente else "") for m in e.candidatos]
         if e.humano_no_fim:
@@ -189,6 +195,11 @@ def _roteamento(a: argparse.Namespace) -> int:
         print(f"\n{nome}: {' -> '.join(ordem) or 'ninguém'}")
         for chave, motivo in e.pulados:
             print(f"  pulado {chave}: {motivo}")
+    avisos = roteamento.precos_para_conferir(r)
+    if avisos:
+        print("\nPreços para conferir:")
+        for chave, motivo in avisos:
+            print(f"  {chave}: {motivo}")
     return 0
 
 

@@ -32,7 +32,7 @@ from typing import Any, Protocol
 from . import esquema
 from .custo import (ErroCusto, Livro, Registro, TetoAtingido, Tetos, Uso, autorizar, custo_maximo, custo_real,
                     saida_efetiva)
-from .roteamento import ErroRoteamento, Modelo, Roteamento, Tarefa, escolher, excede_contexto
+from .roteamento import ErroRoteamento, Modelo, Roteamento, Tarefa, escolher, excede_contexto, preco_vencido
 
 TENTATIVAS_POR_MODELO = 2
 
@@ -116,6 +116,15 @@ def _agora() -> datetime:
     return datetime.now(UTC)
 
 
+def _em_utc(agora: Callable[[], datetime]) -> datetime:
+    """O instante em UTC. O dia do teto e o da validade do preço são dias UTC, qualquer que seja o fuso do
+    relógio; relógio sem fuso é erro, porque não há como saber que dia é."""
+    instante = agora()
+    if instante.tzinfo is None:
+        raise ValueError("o relógio do orquestrador precisa ter fuso (datetime com tzinfo)")
+    return instante.astimezone(UTC)
+
+
 @dataclass
 class _Contexto:
     pedido: Pedido
@@ -129,7 +138,7 @@ class _Contexto:
         uso = uso or Uso(0, 0)
         duracao = 0.0 if inicio is None else round(self.relogio() - inicio, 3)
         self.livro.registrar(Registro(
-            em=self.agora().isoformat(), tarefa=self.pedido.tarefa, papel=self.pedido.papel,
+            em=_em_utc(self.agora).isoformat(), tarefa=self.pedido.tarefa, papel=self.pedido.papel,
             fornecedor=modelo.fornecedor, modelo=modelo.chave, tentativa=tentativa, resultado=resultado,
             entrada=uso.entrada, saida=uso.saida, cache_leitura=uso.cache_leitura, custo_usd=custo,
             duracao_s=duracao, sha=self.pedido.sha, detalhe=detalhe))
@@ -152,7 +161,8 @@ def chamar(pedido: Pedido, roteamento: Roteamento, cliente: Cliente, livro: Livr
     if papel.agente:
         raise ErroRoteamento(f"{pedido.papel}: papel de agente roda no executor, não por chamada direta")
     escolha = escolher(roteamento, pedido.papel,
-                       Tarefa(pedido.tokens_entrada, pedido.fornecedor_autor, pedido.dado_pessoal_cliente))
+                       Tarefa(pedido.tokens_entrada, pedido.fornecedor_autor, pedido.dado_pessoal_cliente,
+                              _em_utc(agora).date()))
     ctx = _Contexto(pedido, livro, agora, relogio)
     ctx.motivos.extend(f"{chave}: {motivo}" for chave, motivo in escolha.pulados)
 
@@ -173,7 +183,14 @@ def chamar(pedido: Pedido, roteamento: Roteamento, cliente: Cliente, livro: Livr
                         motivo = f"{tokens} tokens pela contagem do fornecedor: {excesso}"
                         break
                     maximo = custo_maximo(modelo, tokens, max_saida)
-                autorizar(livro, tetos, pedido.tarefa, agora().date(), maximo)
+                # A validade é conferida de novo antes de cada tentativa: a meia-noite UTC pode passar durante
+                # a contagem ou a espera de um 429.
+                dia = _em_utc(agora).date()
+                vencido = preco_vencido(modelo, dia)
+                if vencido is not None:
+                    motivo = vencido
+                    break
+                autorizar(livro, tetos, pedido.tarefa, dia, maximo)
                 resposta = cliente.chamar(modelo, pedido, max_saida)
             except TetoAtingido as e:
                 ctx.registrar(modelo, tentativa, "bloqueada_teto", detalhe=str(e))

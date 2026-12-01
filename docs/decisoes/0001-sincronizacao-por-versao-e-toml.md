@@ -10,7 +10,8 @@ aos outros. A primeira versão do plano previa `projeto.yml` e `classes.yml`.
 ## Decisão
 1. O conteúdo compartilhado mora só aqui. Cada projeto recebe uma cópia em `.fabrica/`, com o SHA da
    fábrica e o sha256 de cada arquivo em `.fabrica/versao`. A CI do projeto roda `conferir` e falha
-   com qualquer edição à mão.
+   com qualquer edição à mão. *Atualização de 30/11/2026:* nos arquivos de texto, trocar só o fim de
+   linha (CRLF ou LF) não conta como edição, para a mesma cópia passar no Windows e no Linux.
 2. A configuração do projeto é `.fabrica/projeto.toml`, e as classes ficam dentro dele, não num
    `classes.yml` separado.
 3. As ferramentas usam só a biblioteca padrão do Python 3.11+.
