@@ -122,11 +122,18 @@ class TestEnvio(unittest.TestCase):
         self.git("replace", sujo, limpo)
         self.assertEqual([a.onde[:4] for a in self.conferir(ref="refs/tags/x", sha=sujo)], ["blob"])
 
-    def test_submodulo_nao_derruba_e_o_nome_e_conferido(self):
-        sha = self.base
-        self.git("update-index", "--add", "--cacheinfo", f"160000,{sha},padaria exemplo")
+    def test_envio_que_muda_submodulo_e_barrado(self):
+        # Com push.recurseSubmodules, os commits do submódulo subiriam sem passar pela conferência.
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{self.base},sub")
         self.git("commit", "-q", "-m", "submódulo")
-        self.assertEqual([a.onde for a in self.conferir()], ["padaria exemplo"])
+        with self.assertRaisesRegex(termos.ErroTermos, "submódulo"):
+            self.conferir()
+
+    def test_ref_com_nome_em_cp1252(self):
+        lista = termos.carregar("Joãozinho")
+        ref = "refs/heads/joãozinho".encode("cp1252").decode("utf-8", "surrogateescape")
+        envios = [(ref, "0" * 40, ref, self.base)]
+        self.assertEqual(len(envio.conferir(self.raiz, envios, lista)), 1)
 
     def test_apagar_branch_remota_so_confere_o_nome(self):
         envios = [("(delete)", "0" * 40, "refs/heads/velha", self.base)]
@@ -228,7 +235,9 @@ class TestEnvio(unittest.TestCase):
                        capture_output=True, check=True)
         self.git("commit", "-q", "-m", "nome antigo")
         envios = [("refs/heads/trabalho", self.sha("HEAD"), "refs/heads/trabalho", "0" * 40)]
-        self.assertEqual(len(envio.conferir(self.raiz, envios, lista)), 1)
+        [achado] = envio.conferir(self.raiz, envios, lista)
+        self.assertEqual(achado.onde, "pasta/joãozinho.txt")  # mostrado com o acento: a ocultação acha o termo
+        self.assertNotIn("joao", termos.ocultar(achado.onde, lista).casefold())
 
     def test_entrada_do_gancho_e_utf8_mesmo_com_pagina_ansi(self):
         lista = Path(self.tmp.name) / "acento.txt"

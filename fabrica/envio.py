@@ -127,8 +127,11 @@ def _arquivos_do_commit(raiz: Path, commit: str) -> list[tuple[str, str, str | N
         modo, blob, status = partes[1], partes[3].decode("ascii"), partes[4][:1]
         if status == b"D":
             continue
-        nome = caminho.decode("utf-8", "surrogateescape")
-        arquivos.append((nome, _texto(caminho), None if modo == b"160000" or set(blob) == {"0"} else blob))
+        if modo == b"160000":
+            # Com `push.recurseSubmodules`, o push leva os commits do submódulo junto, e eles não passam por aqui.
+            raise ErroTermos("o envio muda um submódulo; os commits dele não são conferidos aqui. Confira o "
+                             "submódulo à mão e suba com --recurse-submodules=no")
+        arquivos.append((_nome(caminho), _texto(caminho), None if set(blob) == {"0"} else blob))
     return arquivos
 
 
@@ -140,12 +143,21 @@ def _conferir_arvore(raiz: Path, arvore: str, leitor: _Leitor, lista: list[str])
             continue
         meta, _, caminho = entrada.partition(b"\t")
         modo, tipo, sha = meta.split()
-        nome = caminho.decode("utf-8", "surrogateescape")
+        nome = _nome(caminho)
         achados += [Achado(nome, 0, a.termo) for a in _uma_vez(termos.procurar(nome, _texto(caminho), lista))]
         if tipo == b"blob" and modo != b"160000":
             _, conteudo = leitor.ler(sha.decode("ascii"))
             achados += _uma_vez(termos.procurar(nome, _texto(conteudo), lista))
     return achados
+
+
+def _nome(bruto: bytes) -> str:
+    """O nome para mostrar: UTF-8, ou cp1252 quando não é UTF-8 válido (nome herdado do Windows). Assim a
+    ocultação da saída acha o termo no nome mostrado, com o acento no lugar."""
+    try:
+        return bruto.decode("utf-8")
+    except UnicodeDecodeError:
+        return bruto.decode("cp1252", errors="replace")
 
 
 def _uma_vez(achados: list[Achado]) -> list[Achado]:
@@ -184,7 +196,8 @@ def conferir(raiz: Path, envios: list[tuple[str, str, str, str]], lista: list[st
     try:
         for ref_local, sha_local, ref_remota, sha_remoto in envios:
             for nome in {ref_local, ref_remota}:
-                achados += [Achado("nome da ref", 0, a.termo) for a in termos.procurar("ref", nome, lista)]
+                lido = _texto(nome.encode("utf-8", "surrogateescape"))  # UTF-8 e cp1252, como os caminhos
+                achados += [Achado("nome da ref", 0, a.termo) for a in _uma_vez(termos.procurar("ref", lido, lista))]
             if set(sha_local) == {"0"}:
                 continue  # apagar uma ref remota não sobe conteúdo
             alvo = sha_local
