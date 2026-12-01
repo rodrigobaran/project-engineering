@@ -117,6 +117,25 @@ class TestEnvio(unittest.TestCase):
         self.git("update-ref", "refs/remotes/privado/trabalho", self.sha("HEAD"))
         self.assertEqual([a.onde for a in self.conferir()], ["privado.md"])
 
+    def test_ref_para_blob_ou_arvore_e_conferida(self):
+        blob = subprocess.run(["git", "-C", str(self.raiz), "hash-object", "-w", "--stdin"],
+                              input=TERMO.encode(), capture_output=True, check=True).stdout.decode().strip()
+        self.assertEqual([a.onde[:4] for a in self.conferir(ref="refs/tags/limpa", sha=blob)], ["blob"])
+        self.escrever("docs/x.md", f"{TERMO}\n")
+        self.git("add", "-A")
+        arvore = self.git("write-tree").strip()
+        self.assertEqual([a.onde for a in self.conferir(ref="refs/tags/arvore", sha=arvore)], ["docs/x.md"])
+
+    def test_pushurl_diferente_confere_a_historia_inteira(self):
+        # O fetch vem do servidor privado; o push vai para o público. As refs de origin não dizem o que o
+        # destino tem.
+        self.escrever("privado.md", f"{TERMO}\n")
+        self.commit("só no privado")
+        self.git("update-ref", "refs/remotes/origin/trabalho", self.sha("HEAD"))
+        self.assertEqual(self.conferir(), [])  # mesmo endereço: o destino já tem
+        self.git("remote", "set-url", "--push", "origin", "https://exemplo.invalid/outro.git")
+        self.assertEqual([a.onde for a in self.conferir()], ["privado.md"])
+
     def test_submodulo_nao_derruba_e_o_nome_e_conferido(self):
         sha = self.base
         self.git("update-index", "--add", "--cacheinfo", f"160000,{sha},padaria exemplo")

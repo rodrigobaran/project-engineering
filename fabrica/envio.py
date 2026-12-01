@@ -81,9 +81,15 @@ def commits_novos(raiz: Path, local: str, remoto: str | None, nome_remoto: str |
 
 
 def _remoto_configurado(raiz: Path, nome: str) -> bool:
+    """O remoto existe, e as refs dele dizem o que o destino tem: o push vai para o mesmo endereço do fetch.
+    Com `pushurl` diferente do `url`, as refs locais são do servidor do fetch, não do destino."""
     if nome.startswith("-") or "/" in nome or ":" in nome:
         return False
-    return nome in _bytes(raiz, "remote").decode("utf-8", "replace").split()
+    if nome not in _bytes(raiz, "remote").decode("utf-8", "replace").split():
+        return False
+    urls = _bytes(raiz, "remote", "get-url", "--all", nome).split()
+    envio = _bytes(raiz, "remote", "get-url", "--push", "--all", nome).split()
+    return sorted(urls) == sorted(envio)
 
 
 class _Leitor:
@@ -134,6 +140,22 @@ def _arquivos_do_commit(raiz: Path, commit: str) -> list[tuple[str, str | None]]
     return arquivos
 
 
+def _conferir_arvore(raiz: Path, arvore: str, leitor: _Leitor, lista: list[str]) -> list[Achado]:
+    """Uma ref que aponta para uma árvore publica a árvore inteira: nomes e conteúdos."""
+    achados = []
+    for entrada in _bytes(raiz, "ls-tree", "-r", "-z", arvore).split(b"\0"):
+        if not entrada:
+            continue
+        meta, _, caminho = entrada.partition(b"\t")
+        modo, tipo, sha = meta.split()
+        nome = caminho.decode("utf-8", "surrogateescape")
+        achados += [Achado(nome, 0, a.termo) for a in termos.procurar(nome, nome, lista)]
+        if tipo == b"blob" and modo != b"160000":
+            _, conteudo = leitor.ler(sha.decode("ascii"))
+            achados += termos.procurar(nome, _texto(conteudo), lista)
+    return achados
+
+
 def _texto(dados: bytes) -> str:
     """Todo conteúdo é lido como texto, binário inclusive: um NUL no começo não esconde um termo depois dele."""
     return dados.replace(b"\0", b"\n").decode("utf-8", errors="replace")
@@ -161,8 +183,12 @@ def conferir(raiz: Path, envios: list[tuple[str, str, str, str]], lista: list[st
                 achados += termos.procurar(f"tag {alvo[:7]}", _texto(dados), lista)
                 alvo = dados.split(b"\n", 1)[0].removeprefix(b"object ").decode("ascii")
                 tipo, dados = leitor.ler(alvo)
-            if tipo != "commit":
-                continue  # ref para árvore ou blob: rara; o conteúdo já foi lido acima, se for tag
+            if tipo == "blob":  # `git push origin <blob>:refs/tags/x` publica o blob sozinho
+                achados += termos.procurar(f"blob {alvo[:7]}", _texto(dados), lista)
+                continue
+            if tipo == "tree":
+                achados += _conferir_arvore(raiz, alvo, leitor, lista)
+                continue
             commits += [c for c in commits_novos(raiz, alvo, sha_remoto, nome_remoto) if c not in commits]
         vistos: set[str] = set()
         for commit in commits:
