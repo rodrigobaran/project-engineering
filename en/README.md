@@ -1,4 +1,4 @@
-<!-- mirror of README.md sha256:8aa7cf1baa11a6a4d864368571b0f9ba9c9098f970d4c0ba1f4752c92f4c5992; edit the Portuguese source first -->
+<!-- mirror of README.md sha256:8fbf2c568c4f85d4f2a8e998652d80c16055f622f86b69237c675d19afe6a2cd; edit the Portuguese source first -->
 # project-engineering: the factory
 
 [![ci](https://github.com/rodrigobaran/project-engineering/actions/workflows/ci.yml/badge.svg)](https://github.com/rodrigobaran/project-engineering/actions/workflows/ci.yml)
@@ -39,6 +39,7 @@ python -m fabrica conferir <project>        # fails if .fabrica/ was edited by h
 python -m fabrica classe <project> --base origin/main --declarada B
 python -m fabrica autoria . --intervalo origin/main..HEAD --pessoa <e-mail>
 python -m fabrica termos . --intervalo origin/main..HEAD   # list in $TERMOS_PROIBIDOS
+python -m fabrica pre-push --base origin/main   # the same, over what is about to be pushed; list outside the repo
 python -m fabrica espelho conferir .        # fails if any translation in en/ fell behind
 python -m fabrica espelho carimbar . <file.md>   # records the hash after updating the translation
 python -m fabrica dossie conferir <dossier.json> --portao   # discovery rules and gate
@@ -49,6 +50,12 @@ python -m fabrica contrato anthropic        # real, minimal API call (needs ANTH
 
 Local verification: `scripts/verificar` (ruff, installed from `.github/requisitos-ci.txt`, and the check of
 the `en/` mirror) and `scripts/testar`.
+
+Forbidden terms before the push: the CI check comes too late in a public repository (the commit and the
+branch are already visible). Once per clone, `git config core.hooksPath ganchos` turns on the
+`ganchos/pre-push` hook, which checks the branch name, the messages and every version of every file about to
+be pushed, and blocks the push if it finds a term. The list lives in a file outside the repository, pointed to
+by `FABRICA_TERMOS_ARQUIVO`.
 
 ## CI
 

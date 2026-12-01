@@ -1,0 +1,186 @@
+"""Termos proibidos antes do push (fila PR 22): o que vai subir, conferido na máquina."""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+from unittest import mock
+
+from fabrica import envio, termos
+from fabrica.__main__ import main
+
+TERMO = "Padaria Exemplo"
+FABRICA = Path(__file__).resolve().parents[1]
+
+
+def _ambiente(**extra):
+    return {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "P",
+            "GIT_AUTHOR_EMAIL": "p@exemplo.invalid", "GIT_COMMITTER_NAME": "P",
+            "GIT_COMMITTER_EMAIL": "p@exemplo.invalid", **extra}
+
+
+@unittest.skipUnless(shutil.which("git"), "git não está instalado")
+class TestEnvio(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.raiz = Path(self.tmp.name) / "repo"
+        self.raiz.mkdir()
+        self.lista_arquivo = Path(self.tmp.name) / "lista.txt"
+        self.lista_arquivo.write_text(TERMO + "\n", encoding="utf-8")
+        self.lista = termos.carregar(TERMO)
+        self.git("init", "-q", "-b", "main")
+        self.escrever("README.md", "projeto\n")
+        self.commit("base")
+        self.base = self.sha("HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", self.base)  # o que o remoto já tem
+        self.git("checkout", "-q", "-b", "trabalho")
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", str(self.raiz), *args], check=True, capture_output=True,
+                              env=_ambiente()).stdout.decode()
+
+    def sha(self, ref):
+        return self.git("rev-parse", ref).strip()
+
+    def escrever(self, nome, texto):
+        caminho = self.raiz / nome
+        caminho.parent.mkdir(parents=True, exist_ok=True)
+        caminho.write_bytes(texto if isinstance(texto, bytes) else texto.encode("utf-8"))
+
+    def commit(self, mensagem):
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", mensagem)
+
+    def conferir(self, ref="refs/heads/trabalho", remoto=None):
+        envios = [(ref, self.sha("HEAD"), ref, remoto or "0" * 40)]
+        return envio.conferir(self.raiz, envios, self.lista)
+
+    def test_termo_no_conteudo_de_um_commit_novo(self):
+        self.escrever("docs/cliente.md", f"proposta para a {TERMO}\n")
+        self.commit("docs: proposta")
+        [achado] = self.conferir()
+        self.assertEqual((achado.onde, achado.linha, achado.termo), ("docs/cliente.md", 1, 1))
+
+    def test_arquivo_criado_e_apagado_no_mesmo_envio_continua_no_historico(self):
+        self.escrever("rascunho.txt", f"{TERMO}\n")
+        self.commit("rascunho")
+        (self.raiz / "rascunho.txt").unlink()
+        self.commit("apaga o rascunho")
+        self.assertEqual([a.onde for a in self.conferir()], ["rascunho.txt"])
+
+    def test_termo_na_mensagem_no_nome_do_arquivo_e_na_branch(self):
+        self.escrever("padaria exemplo.md", "x\n")
+        self.commit(f"feat: pedido da {TERMO}")
+        lugares = sorted(a.onde for a in self.conferir(ref="refs/heads/padaria-exemplo"))
+        self.assertIn("padaria exemplo.md", lugares)
+        self.assertTrue(any(x.startswith("mensagem do commit") for x in lugares))
+        self.assertNotIn("nome da branch", lugares)  # hífen no lugar do espaço: a regra é a do termos.py
+        lugares = [a.onde for a in self.conferir(ref="refs/heads/Padaria Exemplo")]
+        self.assertIn("nome da branch", lugares)
+
+    def test_o_que_o_remoto_ja_tem_nao_e_conferido_de_novo(self):
+        self.escrever("velho.md", f"{TERMO}\n")
+        self.commit("velho")
+        self.git("update-ref", "refs/remotes/origin/trabalho", self.sha("HEAD"))
+        self.escrever("novo.md", "limpo\n")
+        self.commit("novo")
+        self.assertEqual(self.conferir(remoto=self.sha("HEAD~1")), [])
+        self.assertEqual(self.conferir(), [])  # branch nova: tudo que nenhuma ref remota alcança
+
+    def test_binario_nao_e_lido_como_texto(self):
+        self.escrever("imagem.bin", b"\0\1" + TERMO.encode())
+        self.commit("imagem")
+        self.assertEqual(self.conferir(), [])
+
+    def test_apagar_branch_remota_so_confere_o_nome(self):
+        envios = [("(delete)", "0" * 40, "refs/heads/velha", self.base)]
+        self.assertEqual(envio.conferir(self.raiz, envios, self.lista), [])
+
+    def test_entrada_do_gancho(self):
+        linha = f"refs/heads/a {'1' * 40} refs/heads/a {'0' * 40}\n"
+        self.assertEqual(envio.envios_da_entrada(linha), [("refs/heads/a", "1" * 40, "refs/heads/a", "0" * 40)])
+        with self.assertRaises(termos.ErroTermos):
+            envio.envios_da_entrada("uma linha só\n")
+
+    # --- lista ------------------------------------------------------------------------------------
+
+    def test_lista_dentro_do_repositorio_e_recusada(self):
+        dentro = self.raiz / "lista.txt"
+        dentro.write_text(TERMO + "\n", encoding="utf-8")
+        with self.assertRaisesRegex(termos.ErroTermos, "dentro do repositório"):
+            envio.carregar_lista(self.raiz, str(dentro), {})
+
+    def test_sem_lista_falha_fechado(self):
+        with self.assertRaises(termos.ErroTermos):
+            envio.carregar_lista(self.raiz, None, {})
+
+    def test_lista_pela_variavel_de_arquivo(self):
+        lista = envio.carregar_lista(self.raiz, None, {envio.VARIAVEL_ARQUIVO: str(self.lista_arquivo)})
+        self.assertEqual(lista, self.lista)
+
+    # --- linha de comando -------------------------------------------------------------------------
+
+    def rodar(self, *args):
+        antes = os.getcwd()
+        with redirect_stdout(StringIO()) as saida, redirect_stderr(StringIO()) as erro:
+            os.chdir(self.raiz)
+            try:
+                codigo = main(["pre-push", *args])
+            finally:
+                os.chdir(antes)
+        return codigo, saida.getvalue() + erro.getvalue()
+
+    def test_linha_de_comando_barra_e_nao_mostra_o_termo(self):
+        self.escrever(f"{TERMO}/plano.md", f"{TERMO}\n")
+        self.commit(f"plano da {TERMO}")
+        codigo, saida = self.rodar("--base", "origin/main", "--lista", str(self.lista_arquivo))
+        self.assertEqual(codigo, 1)
+        self.assertIn("[termo 1]", saida)
+        self.assertNotIn("padaria", saida.casefold())
+
+    def test_linha_de_comando_limpa_passa(self):
+        self.escrever("a.md", "limpo\n")
+        self.commit("feat: a")
+        codigo, saida = self.rodar("--base", "origin/main", "--lista", str(self.lista_arquivo))
+        self.assertEqual((codigo, "termos proibidos OK" in saida), (0, True))
+
+    def test_linha_de_comando_sem_lista_e_2(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(termos.VARIAVEL, None)
+            os.environ.pop(envio.VARIAVEL_ARQUIVO, None)
+            codigo, _ = self.rodar("--base", "origin/main")
+        self.assertEqual(codigo, 2)
+
+    # --- o gancho de verdade ----------------------------------------------------------------------
+
+    @unittest.skipUnless(shutil.which("sh") or os.name == "nt", "sem sh para rodar o gancho")
+    def test_git_push_de_verdade_e_barrado_pelo_gancho(self):
+        remoto = Path(self.tmp.name) / "remoto.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(remoto)], check=True, capture_output=True, env=_ambiente())
+        self.git("remote", "add", "origin", str(remoto))
+        self.git("push", "-q", "origin", "main")
+        self.git("config", "core.hooksPath", str(FABRICA / "ganchos").replace("\\", "/"))
+        self.escrever("x.md", f"{TERMO}\n")
+        self.commit("feat: x")
+        env = _ambiente(FABRICA_TERMOS_ARQUIVO=str(self.lista_arquivo), PYTHONPATH=str(FABRICA))
+        # O gancho chama python3 ou python; os dois precisam achar a fábrica pelo PYTHONPATH.
+        env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
+        r = subprocess.run(["git", "-C", str(self.raiz), "push", "origin", "trabalho"], capture_output=True, env=env)
+        self.assertNotEqual(r.returncode, 0, r.stderr.decode(errors="replace"))
+        self.assertIn(b"[termo 1]", r.stderr)
+        self.assertNotIn(b"refs/heads/trabalho", subprocess.run(["git", "-C", str(remoto), "show-ref"],
+                                                                capture_output=True).stdout)
+        (self.raiz / "x.md").write_text("limpo\n", encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "--amend", "-m", "feat: x")
+        r = subprocess.run(["git", "-C", str(self.raiz), "push", "origin", "trabalho"], capture_output=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr.decode(errors="replace"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,6 +6,7 @@
     python -m fabrica classe <projeto> --arquivos src/a.py docs/x.md [--declarada B]
     python -m fabrica autoria <repo> --intervalo BASE..HEAD --pessoa email [--pessoa email ...]
     python -m fabrica termos <repo> [--intervalo BASE..HEAD] [--evento $GITHUB_EVENT_PATH] [--texto-env NOME]
+    python -m fabrica pre-push [--base origin/main] [--lista ARQUIVO]   # também como gancho do git
     python -m fabrica espelho conferir <repo>
     python -m fabrica espelho carimbar <repo> <arquivo.md> [...]
     python -m fabrica dossie conferir <dossie.json> [--portao]
@@ -26,7 +27,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import autoria, classe, dossie, espelho, git, preco, projeto, roteamento, sincronizar, termos
+from . import autoria, classe, dossie, envio, espelho, git, preco, projeto, roteamento, sincronizar, termos
 from .padroes import normalizar
 
 
@@ -85,6 +86,27 @@ def _termos(a: argparse.Namespace) -> int:
               "o log é público. Consulte a lista pelo número.")
         return 1
     print("Termos proibidos: OK")  # sem o tamanho da lista: ele diria quantos clientes há
+    return 0
+
+
+def _pre_push(a: argparse.Namespace) -> int:
+    raiz = Path(git.rodar(Path("."), "rev-parse", "--show-toplevel").strip())
+    lista = envio.carregar_lista(raiz, a.lista)
+    try:
+        envios = envio.envios_da_base(raiz, a.base) if a.base else envio.envios_da_entrada(sys.stdin.read())
+        achados = envio.conferir(raiz, envios, lista)
+    except Exception as e:  # a mensagem pode citar a branch: passa pela lista antes de sair
+        raise termos.ErroTermos(termos.ocultar_mensagem(_mostravel(f"{type(e).__name__}: {e}"), lista)) from None
+    for x in achados:
+        onde = termos.ocultar(_mostravel(x.onde), lista)
+        lugar = f"{onde}:{x.linha}" if x.linha else onde
+        print(f"[termo {x.termo}] {lugar}", file=sys.stderr)
+    if achados:
+        print(f"pre-push: {len(achados)} termo(s) proibido(s) no que ia subir. Nada foi enviado. Tire o termo do "
+              "commit (reescreva o histórico local) e tente de novo; a lista diz qual é pelo número.",
+              file=sys.stderr)
+        return 1
+    print("pre-push: termos proibidos OK", file=sys.stderr)
     return 0
 
 
@@ -231,6 +253,12 @@ def main(argv: list[str] | None = None) -> int:
     te.add_argument("--evento", type=Path, help="payload do evento do Actions; confere título e corpo do PR")
     te.add_argument("--texto-env", action="append", help="também confere o texto desta variável; repita")
 
+    pp = sub.add_parser("pre-push", help="confere os termos proibidos no que vai subir, antes do push")
+    pp.add_argument("remoto", nargs="?", help="nome do remoto (o git passa ao gancho; não é usado)")
+    pp.add_argument("url", nargs="?", help="endereço do remoto (o git passa ao gancho; não é usado)")
+    pp.add_argument("--base", help="sem gancho: confere BASE..HEAD e o nome da branch atual")
+    pp.add_argument("--lista", help=f"arquivo da lista, fora do repositório (ou ${envio.VARIAVEL_ARQUIVO})")
+
     es = sub.add_parser("espelho", help="confere ou carimba as traduções em en/")
     es.add_argument("acao", choices=("conferir", "carimbar"))
     es.add_argument("repo", type=Path)
@@ -267,6 +295,8 @@ def main(argv: list[str] | None = None) -> int:
             return _autoria(a)
         if a.comando == "termos":
             return _termos(a)
+        if a.comando == "pre-push":
+            return _pre_push(a)
         if a.comando == "espelho":
             return _espelho(a)
         if a.comando == "dossie":

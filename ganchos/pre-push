@@ -1,0 +1,9 @@
+#!/bin/sh
+# Gancho de pre-push da fábrica: confere os termos proibidos no que vai subir, antes de ficar público.
+# Instale uma vez por clone: git config core.hooksPath ganchos
+# A lista fica fora do repositório: export FABRICA_TERMOS_ARQUIVO=~/.config/fabrica/termos-proibidos.txt
+# O git passa as refs pela entrada padrão; código diferente de 0 barra o push.
+if command -v python3 >/dev/null 2>&1 && python3 -c "import sys; sys.exit(sys.version_info < (3, 11))" 2>/dev/null; then
+    exec python3 -m fabrica pre-push "$@"
+fi
+exec python -m fabrica pre-push "$@"
