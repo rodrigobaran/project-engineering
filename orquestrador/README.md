@@ -83,7 +83,7 @@ porque isso trocaria qualidade por orçamento sem ninguém ver.
 | Saída fora do schema | Tenta de novo e, depois, o substituto. A saída nunca é consertada, e a ruim também é paga |
 | Saída truncada no `max_saida` | Para sem trocar e paga: o limite do papel está errado, e outro modelo esconderia isso |
 | Limite de gasto do console (429 da Anthropic) | Para sem trocar: é um teto, não uma falha |
-| Outro erro (chave inválida, pedido malformado) | Para sem trocar: trocar de fornecedor esconderia o defeito. Erro inesperado, fora de uma resposta HTTP, conta o máximo |
+| Outro erro (chave inválida, pedido malformado) | Para sem trocar: trocar de fornecedor esconderia o defeito. A recusa do pedido antes de gerar (400, 401, 403, 404, 413) não é cobrada; o resto, inclusive erro fora de uma resposta HTTP, conta o máximo |
 | Redirecionamento (3xx) | Para sem trocar e sem seguir: seguir levaria a chave da API a outro endereço |
 | Teto atingido | Para antes de chamar, sem reservar |
 | Reserva aberta da tarefa | `PrecisaHumano`, sem chamar: uma execução anterior parou entre a chamada e a liquidação |
@@ -111,8 +111,9 @@ antes disso vai para o responsável.
 
 **Virada do mês.** A primeira reserva de um mês grava uma linha `virada` no arquivo do mês anterior, com o
 `sha` dele, e só depois grava a própria. Depois da virada, o mês fechado não aceita reserva: uma execução com o
-relógio atrasado para, em vez de gravar no mês velho enquanto outra já gasta no novo. A virada leva adiante as
-reservas ainda abertas, de qualquer mês, e o início de cada tarefa recente. Reserva aberta de um mês anterior
+relógio atrasado para, em vez de gravar no mês velho enquanto outra já gasta no novo. A virada parte da virada
+do último mês que tem arquivo, mesmo com meses sem nenhuma reserva no meio, e leva adiante as reservas ainda
+abertas, de qualquer mês, e o início de cada tarefa vista no último ano. Reserva aberta de um mês anterior
 conta no mês corrente e bloqueia a sua tarefa até ser fechada.
 
 **O que o responsável fecha à mão.** O console do fornecedor é a fonte da verdade. Reserva aberta (a execução

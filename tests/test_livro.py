@@ -47,6 +47,10 @@ class ArmazemMemoria:
             self.arquivos[caminho] = conteudo
             self.escritas += 1
 
+    def listar(self, pasta):
+        with self.trava:
+            return sorted(c for c in self.arquivos if c.startswith(pasta + "/"))
+
 
 class ArmazemComGancho(ArmazemMemoria):
     """Roda `antes` (uma vez) logo antes da primeira escrita, e pode perder a resposta da escrita."""
@@ -395,6 +399,38 @@ class TestVirada(unittest.TestCase):
             virada = [x for x in texto.splitlines() if '"virada"' in x][0]
             Mes.ler(texto + virada + "\n", "custo/2026-11.jsonl")
 
+    def test_reserva_aberta_atravessa_varios_meses_vazios(self):
+        # Outubro com reserva aberta; novembro e dezembro sem nenhuma execução; janeiro.
+        livro = Livro(ArmazemMemoria())
+        outubro = datetime(2026, 10, 20, tzinfo=UTC)
+        janeiro = datetime(2027, 1, 10, tzinfo=UTC)
+        reservar(livro, tarefa="velha", maximo="30", em=outubro, tetos=GRANDE)
+        with self.assertRaisesRegex(PrecisaResponsavel, "custo/2026-10.jsonl"):
+            reservar(livro, tarefa="velha", maximo="1", em=janeiro, tetos=GRANDE)
+        self.assertEqual(livro.gastos("outra", janeiro).mes, Decimal(30))
+        with self.assertRaisesRegex(TetoAtingido, "mês 2027-01"):
+            reservar(livro, tarefa="nova", maximo="80", em=janeiro, tetos=Tetos(Decimal(1000), Decimal(1000),
+                                                                               Decimal(100)))
+
+    def test_inicio_da_tarefa_e_herdado_de_virada_em_virada(self):
+        # Tarefa liquidada em outubro; outras tarefas em novembro e dezembro; a mesma tarefa em janeiro não é
+        # nova: começou antes do mês anterior.
+        livro = Livro(ArmazemMemoria())
+        for dia, tarefa in ((datetime(2026, 10, 20, tzinfo=UTC), "t1"), (datetime(2026, 11, 20, tzinfo=UTC), "t2"),
+                            (datetime(2026, 12, 20, tzinfo=UTC), "t3")):
+            liquidar(livro, reservar(livro, tarefa=tarefa, maximo="4", em=dia), "4", em=dia)
+        with self.assertRaisesRegex(PrecisaResponsavel, "começou em 2026-10-20"):
+            reservar(livro, tarefa="t1", maximo="4", em=datetime(2027, 1, 10, tzinfo=UTC))
+
+    def test_tarefa_esquecida_depois_de_um_ano(self):
+        livro = Livro(ArmazemMemoria())
+        inicio = datetime(2026, 1, 20, tzinfo=UTC)
+        liquidar(livro, reservar(livro, maximo="1", em=inicio), "1", em=inicio)
+        for n in range(1, 14):
+            dia = datetime(2026 + (n // 12), n % 12 + 1, 5, tzinfo=UTC)
+            liquidar(livro, reservar(livro, tarefa=f"x{n}", maximo="0", em=dia), "0", em=dia)
+        reservar(livro, maximo="1", em=datetime(2027, 3, 10, tzinfo=UTC))  # 14 meses depois: nova
+
     def test_duas_execucoes_no_mes_novo_gravam_uma_virada_so(self):
         armazem = ArmazemComGancho()
         reservar(Livro(armazem), em=self.NOV)
@@ -533,6 +569,12 @@ class GitHubFalso:
         self.requisicoes.append(requisicao)
         caminho = requisicao.url.removeprefix(self.PREFIXO).split("?")[0]
         atual = self.arquivos.get(caminho)
+        if requisicao.metodo == "GET" and "/" not in caminho:  # listagem da pasta
+            nomes = [c.split("/", 1)[1] for c in self.arquivos if c.startswith(caminho + "/")]
+            if not nomes:
+                return RespostaHttp(404, {}, iter(['{"message": "Not Found"}']))
+            corpo = [{"type": "file", "name": n, "path": f"{caminho}/{n}"} for n in nomes]
+            return RespostaHttp(200, {}, iter([json.dumps(corpo)]))
         if requisicao.metodo == "GET":
             if atual is None:
                 return RespostaHttp(404, {}, iter(['{"message": "Not Found"}']))
@@ -651,7 +693,7 @@ class TestArmazemGitHub(unittest.TestCase):
         self.assertEqual(livro.gastos("t1", AGORA).tarefa, Decimal("0.5"))
         self.assertTrue(all(r.metodo in ("GET", "PUT") for r in servidor.requisicoes))
         self.assertTrue(all(r.cabecalhos["accept"] == "application/vnd.github.object+json"
-                            for r in servidor.requisicoes if r.metodo == "GET"))
+                            for r in servidor.requisicoes if r.metodo == "GET" and ".jsonl" in r.url))
 
     def test_corrida_pelo_github_recusa_o_sha_velho(self):
         servidor = GitHubFalso()

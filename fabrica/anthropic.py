@@ -40,6 +40,7 @@ LIMITE_DE_GASTO = "enforced_spend_limit_reached"
 # Palavras do nosso subconjunto de JSON Schema que a saída estruturada da API não aceita. Elas saem do schema
 # enviado, e a validação local em `chamada.py` continua conferindo.
 _FORA_DA_API = {"minLength", "minItems", "pattern"}
+_RECUSA_ANTES_DE_GERAR = frozenset({400, 401, 403, 404, 413, 429})
 
 
 class ErroFornecedor(Exception):
@@ -52,9 +53,10 @@ class ErroFornecedor(Exception):
 
     @property
     def sem_cobranca(self) -> bool:
-        """Resposta 4xx, antes de gerar: não é cobrada. Sem status, o erro veio no meio da resposta; 5xx pode
-        ter vindo depois de o pedido ser processado."""
-        return self.status is not None and 400 <= self.status < 500
+        """Recusa do pedido antes de gerar (pedido inválido, chave, permissão, modelo, tamanho, limite de
+        gasto): não é cobrada. O resto conta o máximo: sem status, o erro veio no meio da resposta; 408 e 5xx
+        podem ter vindo depois de o pedido ser processado, mesmo com `x-should-retry: false`."""
+        return self.status in _RECUSA_ANTES_DE_GERAR
 
 
 def schema_para_api(schema: Any) -> Any:
@@ -210,6 +212,7 @@ class ClienteAnthropic:
         parada: str | None = None
         detalhes_parada: dict = {}
         terminou = False
+        uso_final = False
 
         def somar(bruto: Mapping[str, Any] | None) -> None:
             for chave, valor in (bruto or {}).items():  # contagens acumuladas: vale a maior vista
@@ -234,6 +237,8 @@ class ClienteAnthropic:
                     parada = delta.get("stop_reason") or parada
                     detalhes_parada = delta.get("stop_details") or detalhes_parada
                     somar(dados.get("usage"))
+                    if "output_tokens" in (dados.get("usage") or {}):
+                        uso_final = True
                 elif tipo == "message_stop":
                     terminou = True
                 elif tipo == "error":
@@ -250,9 +255,11 @@ class ClienteAnthropic:
                 raise ErroTransitorio(str(e), e.retry_after, _uso(uso)) from e
             raise
 
-        consumo = _uso(uso)
-        if not terminou:
-            raise ErroTransitorio("o stream acabou sem message_stop", uso=consumo)
+        # O uso do `message_start` é o do começo; o total vem no `message_delta`. Sem ele, o custo é incerto.
+        parcial = _uso(uso)
+        consumo = parcial if uso_final else None
+        if not terminou:  # incerto: o uso parcial vai só para o registro
+            raise ErroTransitorio("o stream acabou sem message_stop", uso=parcial)
         if parada == "refusal":
             categoria = detalhes_parada.get("category") if isinstance(detalhes_parada, dict) else None
             raise Recusa(f"stop_reason refusal (categoria: {categoria or '-'})", consumo)

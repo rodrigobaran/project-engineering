@@ -1,4 +1,4 @@
-<!-- mirror of orquestrador/README.md sha256:f02c563d05aada480bfcfca7e79435c0d34f7bb553cdd62a10bacdf683dc73f1; edit the Portuguese source first -->
+<!-- mirror of orquestrador/README.md sha256:8a88601d90cac60a92ee95983655b6235b84edbb8ccbd8d95b1b1f8e4205d484; edit the Portuguese source first -->
 # Orchestrator
 
 The engine that takes a task from triage to merge, decided in ADR 0002
@@ -85,7 +85,7 @@ because that would trade quality for budget without anyone seeing it.
 | Output outside the schema | Tries again and then the substitute. The output is never repaired, and the bad one is paid for too |
 | Output truncated at `max_saida` | Stops without switching, and pays: the role's limit is wrong, and another model would hide that |
 | Console spend limit (Anthropic's 429) | Stops without switching: it is a ceiling, not a failure |
-| Any other error (invalid key, malformed request) | Stops without switching: switching vendors would hide the defect. An unexpected error, outside an HTTP response, counts the maximum |
+| Any other error (invalid key, malformed request) | Stops without switching: switching vendors would hide the defect. A refusal of the request before generating (400, 401, 403, 404, 413) is not billed; anything else, including an error outside an HTTP response, counts the maximum |
 | Redirect (3xx) | Stops without switching and without following: following would carry the API key to another address |
 | Ceiling hit | Stops before calling, without reserving |
 | Open reservation for the task | `PrecisaHumano`, without calling: an earlier run stopped between the call and the settlement |
@@ -114,9 +114,10 @@ before; a task that started earlier than that goes to the owner.
 **Month rollover.** The first reservation of a month writes a `virada` (rollover) line into the previous
 month's file, with that file's `sha`, and only then writes its own. After the rollover, the closed month
 accepts no reservation: a run whose clock is behind stops, instead of writing into the old month while another
-run already spends in the new one. The rollover carries forward the reservations still open, from any month,
-and the start of each recent task. An open reservation from an earlier month counts in the current month and
-blocks its task until it is closed.
+run already spends in the new one. The rollover starts from the rollover of the last month that has a file,
+even with months without any reservation in between, and carries forward the reservations still open, from any
+month, and the start of each task seen in the last year. An open reservation from an earlier month counts in
+the current month and blocks its task until it is closed.
 
 **What the owner closes by hand.** The vendor's console is the source of truth. An open reservation (the run
 stopped between the call and the settlement) is closed with a `liquidacao` line with result `manual` and the

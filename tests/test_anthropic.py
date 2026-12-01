@@ -176,6 +176,15 @@ class TestStreaming(unittest.TestCase):
         with self.assertRaises(ErroTransitorio):
             c.chamar(HAIKU, pedido(), 64)
 
+    def test_uso_so_do_comeco_nao_vale_como_total(self):
+        # O message_start traz a entrada e 1 de saída; sem o usage do message_delta, o total é desconhecido.
+        sse = ('event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":40,'
+               '"output_tokens":1}}}\n\n'
+               'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n'
+               'event: message_stop\ndata: {"type":"message_stop"}\n\n')
+        c, _ = cliente(RespostaHttp(200, {}, iter(sse.split("\n"))))
+        self.assertIsNone(c.chamar(HAIKU, pedido(), 64).uso)
+
     def test_resposta_sem_uso_volta_sem_uso(self):
         # Fim normal (end_turn e message_stop), mas sem `usage`: o custo é desconhecido, e não zero.
         sse = ('event: message_start\ndata: {"type":"message_start","message":{}}\n\n'
@@ -233,6 +242,9 @@ class TestErros(unittest.TestCase):
         with self.assertRaises(ErroFornecedor) as ctx:
             self.chamar_com("erro_401.json", 401)()
         self.assertTrue(ctx.exception.sem_cobranca)
+        with self.assertRaises(ErroFornecedor) as ctx:  # o cabeçalho decide a repetição, não a cobrança
+            self.chamar_com("erro_529.json", 408, x_should_retry="false")()
+        self.assertFalse(ctx.exception.sem_cobranca)
         with self.assertRaises(ErroFornecedor) as ctx:
             self.chamar_com("erro_529.json", 529, x_should_retry="false")()
         self.assertFalse(ctx.exception.sem_cobranca)

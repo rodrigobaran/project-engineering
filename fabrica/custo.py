@@ -24,9 +24,10 @@ livro inteiro, não há como saber quanto já se gastou.
 Virada do mês: a primeira reserva de um mês grava uma linha `virada` no arquivo do mês anterior, com o `sha`
 dele, antes de gravar a própria; depois da virada, aquele arquivo não aceita reserva. Sem isso, uma execução
 com o relógio ainda no mês anterior e outra já no mês novo gravariam em arquivos diferentes, cada uma com o seu
-`sha`, e passariam juntas do teto. A virada leva adiante as reservas que continuam abertas (de qualquer mês) e
-o dia em que começou cada tarefa vista no mês fechado e no anterior a ele. Reserva aberta de um mês anterior
-conta no mês corrente e bloqueia a sua tarefa até ser fechada.
+`sha`, e passariam juntas do teto. A virada parte da virada do último mês que tem arquivo (meses sem reserva
+não têm) e leva adiante as reservas que continuam abertas, de qualquer mês, e o dia em que começou cada tarefa
+vista no último ano. Reserva aberta de um mês anterior conta no mês corrente e bloqueia a sua tarefa até ser
+fechada; tarefa que começou antes do mês anterior vai para o responsável.
 
 O que sobra: o custo máximo depende da contagem de entrada do fornecedor, que é estimativa. Quando o custo real
 passa do máximo, `chamada.py` registra e para, mas depois da cobrança.
@@ -53,6 +54,7 @@ VARIAVEL_MES = "ORQ_TETO_MES_USD"
 TETO_MES_PADRAO = Decimal(100)  # decisão do responsável no ADR 0003; a variável pode baixar ou subir
 PASTA = "custo"
 CORRIDAS = 8  # quantas vezes seguidas o passo recomeça porque outro processo gravou antes
+LEMBRAR_MESES = 12  # a virada lembra o início de cada tarefa por um ano
 RESULTADOS = frozenset({"ok", "transitorio", "recusa", "saida_invalida", "truncada", "erro", "acima_do_maximo",
                         "incerto", "manual"})
 
@@ -162,6 +164,11 @@ def arquivo_do_mes(instante: datetime) -> str:
 def _mes_anterior(instante: datetime) -> datetime:
     i = _utc(instante)
     return datetime(i.year - 1, 12, 1, tzinfo=UTC) if i.month == 1 else datetime(i.year, i.month - 1, 1, tzinfo=UTC)
+
+
+def _meses_antes(dia: date, meses: int) -> date:
+    total = dia.year * 12 + dia.month - 1 - meses
+    return date(total // 12, total % 12 + 1, 1)
 
 
 def _inicio_do_mes(caminho: str) -> date:
@@ -472,23 +479,34 @@ class Livro:
 
     # --- virada --------------------------------------------------------------------------------------
 
+    def _existente_antes(self, caminho: str) -> str | None:
+        """O último arquivo do livro antes de `caminho`. Meses sem nenhuma reserva não têm arquivo."""
+        anteriores = [c for c in self.armazem.listar(PASTA) if c < caminho]
+        return anteriores[-1] if anteriores else None
+
     def _fechar(self, caminho: str, texto: str | None, versao: str | None, mes: Mes, em: datetime) -> None:
         """Grava a virada em `caminho` (o mês anterior ao corrente), com o `sha` lido.
 
-        Se o mês antes dele ainda não foi fechado (ninguém reservou no mês do meio), fecha esse primeiro: a
-        virada de um mês lê a do mês anterior a ele para levar adiante as reservas abertas."""
-        antes = arquivo_do_mes(_mes_anterior(datetime.combine(_inicio_do_mes(caminho), datetime.min.time(), UTC)))
-        texto_a, versao_a, mes_antes = self._ler(antes)
-        if mes_antes.virada is None and texto_a is not None:
-            self._fechar(antes, texto_a, versao_a, mes_antes, em)
+        A virada lê a do último mês que tem arquivo, mesmo com meses vazios no meio, para levar adiante as
+        reservas abertas e o início das tarefas. Se esse mês ainda não foi fechado, fecha ele primeiro."""
+        abertas, tarefas = mes.pendentes(), {}
+        antes = self._existente_antes(caminho)
+        if antes is not None:
             texto_a, versao_a, mes_antes = self._ler(antes)
-        cache = {caminho: mes, antes: mes_antes}
-        abertas = mes.pendentes() + mes_antes.pendentes()
-        abertas += [p for p in self._antigas(mes_antes) if self._ainda_aberta(p, cache)]
-        tarefas = mes_antes.tarefas()
+            if mes_antes.virada is None:
+                self._fechar(antes, texto_a, versao_a, mes_antes, em)
+                texto_a, versao_a, mes_antes = self._ler(antes)
+            cache = {caminho: mes, antes: mes_antes}
+            abertas += mes_antes.pendentes()
+            abertas += [p for p in self._antigas(mes_antes) if self._ainda_aberta(p, cache)]
+            tarefas = dict(mes_antes.virada.tarefas) if mes_antes.virada else {}
+            for tarefa, desde in mes_antes.tarefas().items():
+                tarefas[tarefa] = min(tarefas.get(tarefa, desde), desde)
         for tarefa, desde in mes.tarefas().items():
             tarefas[tarefa] = min(tarefas.get(tarefa, desde), desde)
-        virada = Virada(self._novo_id(), _utc(em), tuple(abertas), tuple(sorted(tarefas.items())))
+        limite = _meses_antes(_inicio_do_mes(caminho), LEMBRAR_MESES)
+        lembradas = tuple(sorted((t, d) for t, d in tarefas.items() if d >= limite))
+        virada = Virada(self._novo_id(), _utc(em), tuple(abertas), lembradas)
         self._acrescentar(caminho, texto, versao, _linha("virada", virada), f"custo: virada de {caminho}")
 
     # --- reserva e liquidação ------------------------------------------------------------------------
