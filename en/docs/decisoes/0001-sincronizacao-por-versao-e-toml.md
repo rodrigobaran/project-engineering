@@ -1,4 +1,4 @@
-<!-- mirror of docs/decisoes/0001-sincronizacao-por-versao-e-toml.md sha256:4f2d1e337b1d3828ac534064dd7282ff5ab39a0743eb4c846d2001119a294e15; edit the Portuguese source first -->
+<!-- mirror of docs/decisoes/0001-sincronizacao-por-versao-e-toml.md sha256:cb57262a5d67107ac21f0c6c85a74aa76d6f19c49190f786ec76bba8c5afafa8; edit the Portuguese source first -->
 # 0001. Shared content synced by version, configuration in TOML, standard library only
 
 Date: 2026-11-20 · Status: accepted (PR #4)
@@ -11,7 +11,8 @@ the others. The first version of the plan called for `projeto.yml` and `classes.
 ## Decision
 1. The shared content lives only here. Each project gets a copy in `.fabrica/`, with the factory's
    SHA and the sha256 of each file in `.fabrica/versao`. The project's CI runs `conferir` and fails
-   on any manual edit.
+   on any manual edit. *Update of 2026-11-30:* in text files, changing only the line ending (CRLF or
+   LF) does not count as an edit, so the same copy passes on Windows and on Linux.
 2. The project's configuration is `.fabrica/projeto.toml`, and the classes live inside it, not in a
    separate `classes.yml`.
 3. The tools use only the Python 3.11+ standard library.
