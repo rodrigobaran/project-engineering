@@ -106,6 +106,10 @@ class TestAutoria(unittest.TestCase):
     def test_rodape_em_bloco_de_codigo_e_exemplo(self):
         msg = "docs: rodapés proibidos\n\n```\nGenerated with Codex\n```\n"
         self.assertEqual(self.v(commit(mensagem=msg)), [])
+        for cerca, fim in (("````", "\n"), ("```", "\r\n"), ("~~~", "\n")):
+            msg = f"docs: x{fim}{fim}{cerca}{fim}Generated with Codex{fim}{cerca}{fim}"
+            with self.subTest(cerca=cerca, fim=fim):
+                self.assertEqual(self.v(commit(mensagem=msg)), [])
         aberto = "feat: x\n\n```\nGenerated with Codex\n"  # bloco sem fim não esconde nada
         self.assertEqual(len(self.v(commit(mensagem=aberto))), 1)
 

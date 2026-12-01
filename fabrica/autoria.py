@@ -50,7 +50,7 @@ _CAMPOS = ("%H", "%an", "%ae", "%cn", "%ce", "%B", "%(trailers:only,unfold)")
 _DOBRA = re.compile(r"\r?\n[ \t]+")
 
 
-_BLOCO = re.compile(r"^[ \t]*(```|~~~).*?^[ \t]*\1[ \t]*$", re.MULTILINE | re.DOTALL)
+_BLOCO = re.compile(r"^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1[ \t]*\r?$", re.MULTILINE | re.DOTALL)
 
 
 def _sem_blocos(texto: str) -> str:
