@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+from unittest import mock
 from pathlib import Path
 
 from fabrica import classe
@@ -45,6 +46,29 @@ class TestClasse(unittest.TestCase):
                   "sub/.gemini/settings.json", "sub/.cursor/rules/a.mdc", ".gitattributes", "docs/.gitattributes",
                   ".gitmodules", ".pre-commit-config.yaml", ".husky/pre-commit", "web/.husky/pre-push"):
             self.assertEqual(self.c(m(f), VAZIO), "A", f)
+
+    def test_instrucoes_de_outros_agentes_sao_portao(self):
+        for f in ("AGENTS.override.md", "src/AGENTS.override.md", ".agents/skills/revisar/SKILL.md",
+                  "pacote/.agents/config.toml", ".windsurfrules", ".clinerules", ".clinerules/regras.md"):
+            self.assertEqual(self.c(m(f), VAZIO), "A", f)
+
+    def test_link_com_o_nome_da_pasta_de_portao_e_portao(self):
+        # Um link simbólico `.claude` (para docs/payload) é a entrada `.claude` no diff, sem barra.
+        for f in (".claude", "sub/.claude", ".husky", ".github", ".fabrica", ".agents", ".gitlab", ".circleci"):
+            self.assertEqual(self.c(m(f), VAZIO), "A", f)
+        self.assertEqual(self.c(m(".claudex"), VAZIO), "B")
+
+    def test_ci_de_outros_servicos_e_portao(self):
+        for f in (".gitlab-ci.yml", "sub/.gitlab-ci.yml", ".gitlab/ci/x.yml", ".circleci/config.yml",
+                  "azure-pipelines.yml", "azure-pipelines-pr.yml", "Jenkinsfile", ".buildkite/pipeline.yml",
+                  "bitbucket-pipelines.yml", ".travis.yml", ".woodpecker/ci.yml", ".woodpecker.yml"):
+            self.assertEqual(self.c(m(f), VAZIO), "A", f)
+
+    def test_teste_no_padrao_do_unittest(self):
+        # O unittest descobre test*.py: testhealth.py é teste, mesmo em docs/.
+        for f in ("docs/testhealth.py", "tests.py", "pacote/testes.py"):
+            self.assertEqual(self.c(m(f), VAZIO), "B", f)
+        self.assertEqual(self.c([Mudanca("D", "docs/testhealth.py")], VAZIO), "A")
 
     def test_quebra_de_linha_no_caminho_nao_escapa_do_portao(self):
         # O git aceita quebra de linha no nome. Sem DOTALL, `**` parava nela e o arquivo caía em C ou B.
@@ -183,6 +207,17 @@ class TestDiffReal(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_retorno_de_carro_no_nome_chega_intacto(self):
+        # Em modo texto, o Python trocava o \r do nome por \n, e o caminho A deixava de casar o próprio padrão.
+        # O Windows não deixa criar esse nome no disco; o git de outro sistema deixa, então a saída é simulada.
+        projeto = Projeto(nome="exemplo", modo="desenvolvimento", camada="web-marketing",
+                          classe_a=("docs/critico\rnome.py",))
+        feito = subprocess.CompletedProcess([], 0, stdout=b"M\0docs/critico\rnome.py\0", stderr=b"")
+        with mock.patch("subprocess.run", return_value=feito):
+            mudancas = classe.mudancas_do_diff(self.raiz, "main")
+        self.assertEqual(mudancas, [Mudanca("M", "docs/critico\rnome.py")])
+        self.assertEqual(classe.classificar(mudancas, projeto).classe, "A")
 
     def test_rename_e_remocao_aparecem_com_os_dois_caminhos(self):
         _git(self.raiz, "mv", "src/app.py", "src/principal.py")

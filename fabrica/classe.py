@@ -29,6 +29,8 @@ PORTOES = (
     ".github/",
     ".fabrica/",
     "**/AGENTS.md",
+    "**/AGENTS.override.md",  # o Codex lê no lugar do AGENTS.md da pasta
+    "**/.agents/",  # skills e instruções do Codex
     "**/CLAUDE.md",
     "**/CLAUDE.local.md",
     "**/GEMINI.md",
@@ -37,6 +39,8 @@ PORTOES = (
     "**/.gemini/",
     "**/.cursor/",
     "**/.cursorrules",
+    "**/.windsurfrules",
+    "**/.clinerules/",
     "**/.mcp.json",  # servidores MCP: o agente passa a rodar o comando que estiver ali
     "CODEOWNERS",
     "docs/CODEOWNERS",
@@ -47,6 +51,17 @@ PORTOES = (
     "**/.gitmodules",  # o endereço de onde vem o código de um submódulo
     "**/.pre-commit-config.yaml",  # comandos que rodam a cada commit
     "**/.husky/",
+    # CI de outros serviços: o mesmo risco do `.github/`, para o projeto que usar um deles.
+    "**/.gitlab-ci.yml",
+    ".gitlab/",
+    ".circleci/",
+    "**/azure-pipelines*.yml",
+    "**/Jenkinsfile",
+    ".buildkite/",
+    "**/bitbucket-pipelines.yml",
+    "**/.travis.yml",
+    ".woodpecker/",
+    "**/.woodpecker.yml",
 )
 
 # Gatilho de ADR (N6): dependência, versão de runtime, registro de pacotes e deploy. Conservador:
@@ -95,6 +110,7 @@ GATILHOS_ADR = (
     "**/build.gradle",
     "**/build.gradle.kts",
     "**/deno.json",
+    "**/deno.jsonc",
     "**/deno.lock",
     "**/.yarnrc",
     "**/.yarnrc.yml",
@@ -111,7 +127,7 @@ TESTES = (
     "**/test/",
     "**/__tests__/",
     "**/e2e/",
-    "**/test_*.py",
+    "**/test*.py",  # o padrão de descoberta do unittest; cobre test_*.py e tests.py
     "**/*_test.py",
     "**/conftest.py",
     "**/*_test.go",
@@ -216,12 +232,13 @@ def mudancas_do_diff(raiz: Path, base: str) -> list[Mudanca]:
         "git", "-C", str(raiz), "diff", "--name-status", "-z", "--find-renames", "--no-color", "--no-ext-diff",
         f"{base}...HEAD", "--",
     ]
-    # surrogateescape: um nome de arquivo que não é UTF-8 não derruba o cálculo nem é trocado por outro.
-    r = subprocess.run(comando, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape",
-                       check=False)
+    # Bytes, não texto: em modo texto o Python troca \r e \r\n dos nomes por \n, e um caminho A com \r no nome
+    # deixaria de casar o próprio padrão. surrogateescape: um nome que não é UTF-8 não derruba o cálculo nem é
+    # trocado por outro.
+    r = subprocess.run(comando, capture_output=True, check=False)
     if r.returncode != 0:
-        raise ErroClasse(f"git diff falhou ({r.returncode}): {r.stderr.strip()}")
-    return ler_name_status(r.stdout)
+        raise ErroClasse(f"git diff falhou ({r.returncode}): {r.stderr.decode('utf-8', 'replace').strip()}")
+    return ler_name_status(r.stdout.decode("utf-8", "surrogateescape"))
 
 
 def efetiva(declarada: str | None, calculada: str) -> str:

@@ -12,11 +12,14 @@ do código existir; vale a mais severa. Se o diff exige classe acima da declarad
 
 Caminhos de portão (fixos, o projeto não remove): `.github/`, `.fabrica/`, `CODEOWNERS` e
 `docs/CODEOWNERS`, `scripts/verificar`, `scripts/testar`, e as instruções e configurações que os agentes
-leem, em qualquer pasta: `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `.cursorrules`,
-`.mcp.json`, `.claude/`, `.codex/`, `.gemini/` e `.cursor/`. Um `AGENTS.md` numa subpasta muda o
-comportamento do agente tanto quanto o da raiz; sem esta regra, ele seria C por ser `.md`. Também são
-portão, em qualquer pasta, os arquivos que o git ou a máquina de quem trabalha executam ou reinterpretam
-sozinhos: `.gitattributes`, `.gitmodules`, `.pre-commit-config.yaml` e `.husky/`.
+leem, em qualquer pasta: `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`,
+`.cursorrules`, `.windsurfrules`, `.clinerules`, `.mcp.json`, `.agents/`, `.claude/`, `.codex/`, `.gemini/` e
+`.cursor/`. Um `AGENTS.md` numa subpasta muda o comportamento do agente tanto quanto o da raiz; sem esta
+regra, ele seria C por ser `.md`. Também são portão, em qualquer pasta, os arquivos que o git ou a máquina de
+quem trabalha executam ou reinterpretam sozinhos (`.gitattributes`, `.gitmodules`, `.pre-commit-config.yaml`
+e `.husky/`) e a CI de outros serviços (`.gitlab-ci.yml`, `.circleci/`, `azure-pipelines*.yml`,
+`Jenkinsfile`, `.buildkite/`, `bitbucket-pipelines.yml`, `.travis.yml`, `.woodpecker/`). Uma pasta de
+portão vale também como a própria entrada: um link simbólico chamado `.claude` é portão.
 
 Gatilhos de ADR: manifesto e lockfile de dependência (`package.json`, `package-lock.json`,
 `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `pyproject.toml`, `requirements*.txt`, `poetry.lock`,
@@ -24,13 +27,15 @@ Gatilhos de ADR: manifesto e lockfile de dependência (`package.json`, `package-
 `.node-version`, `.python-version`, `.tool-versions`) e deploy (`Dockerfile`, `docker-compose*`,
 `compose.*`, `wrangler.toml`, `netlify.toml`, `vercel.json`, `fly.toml`, `Procfile`), em qualquer pasta,
 também de Go, Rust, Ruby, PHP, Java e Deno (`go.mod`, `Cargo.toml`, `Gemfile`, `composer.json`, `pom.xml`,
-`deno.json` e os lockfiles deles). Conservador de propósito: um bump de patch também cai em A até a CI
+`deno.json`, `deno.jsonc` e os lockfiles deles). Conservador de propósito: um bump de patch também cai em A até a CI
 saber ler a versão. A lista completa está em `fabrica/classe.py`, na fábrica.
 
 Testes nunca são C: remover ou enfraquecer teste é a forma mais comum de um agente passar na CI.
 Editar um arquivo de teste é B, e o revisor procura enfraquecimento, mesmo dentro de `docs/` ou de um
-caminho C do projeto. **Remover ou mover** um arquivo de teste é A. A precedência é: portão, gatilho de
-ADR, caminho A do projeto, teste, C, B.
+caminho C do projeto. **Remover ou mover** um arquivo de teste é A. Conta como teste o que o `unittest`
+descobre (`test*.py`), o que está em `tests/`, `test/`, `__tests__/` ou `e2e/`, e os nomes de teste de
+outras linguagens (`*_test.go`, `*.test.*`, `*.spec.*`). A precedência é: portão, gatilho de ADR, caminho A
+do projeto, teste, C, B.
 
 Na dúvida, o cálculo erra para cima:
 - Padrões de A (portão, gatilho de ADR, caminho A do projeto) casam sem diferenciar maiúsculas, porque

@@ -4,7 +4,8 @@ Regras:
 - `*` casa qualquer sequência sem `/`.
 - `**` casa qualquer sequência, inclusive `/` (zero ou mais diretórios).
 - `?` casa um caractere que não seja `/`.
-- Padrão terminado em `/` casa o diretório e tudo dentro dele.
+- Padrão terminado em `/` casa o diretório, tudo dentro dele e a própria entrada sem barra: um link
+  simbólico chamado `.claude`, que aponta para outra pasta, é a entrada `.claude` no diff.
 - Caminhos são sempre relativos à raiz do repositório, com `/`.
 - `ignorar_caixa=True` casa sem diferenciar maiúsculas: no Windows e no macOS, `agents.md` e
   `AGENTS.md` são o mesmo arquivo.
@@ -19,8 +20,9 @@ from functools import lru_cache
 
 @lru_cache(maxsize=512)
 def _compilar(padrao: str, ignorar_caixa: bool) -> re.Pattern[str]:
+    sufixo = ""
     if padrao.endswith("/"):
-        padrao += "**"
+        padrao, sufixo = padrao[:-1], "(?:/.*)?"
     partes: list[str] = []
     i = 0
     while i < len(padrao):
@@ -40,7 +42,7 @@ def _compilar(padrao: str, ignorar_caixa: bool) -> re.Pattern[str]:
         else:
             partes.append(re.escape(c))
             i += 1
-    return re.compile("".join(partes) + r"\Z", re.DOTALL | (re.IGNORECASE if ignorar_caixa else 0))
+    return re.compile("".join(partes) + sufixo + r"\Z", re.DOTALL | (re.IGNORECASE if ignorar_caixa else 0))
 
 
 def normalizar(caminho: str) -> str:

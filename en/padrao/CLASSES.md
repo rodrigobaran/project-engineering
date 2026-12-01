@@ -1,4 +1,4 @@
-<!-- mirror of padrao/CLASSES.md sha256:03cebb03c1aa38684eea90d82bb835bf8f40c30a3bb7694e96c8992ac1d3797c; edit the Portuguese source first -->
+<!-- mirror of padrao/CLASSES.md sha256:2095a4116168ff29fc3d01255ed4538afd542dcba99328574df89e23d757d1a6; edit the Portuguese source first -->
 # Risk classes
 
 The class decides whether Rodrigo is called in. That is why it is computed from the diff, by rule
@@ -13,11 +13,14 @@ the code exists; the more severe one wins. If the diff requires a class above th
 
 Gate paths (fixed, the project cannot remove them): `.github/`, `.fabrica/`, `CODEOWNERS` and
 `docs/CODEOWNERS`, `scripts/verificar`, `scripts/testar`, and the instructions and settings agents read,
-in any folder: `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `.cursorrules`, `.mcp.json`,
-`.claude/`, `.codex/`, `.gemini/` and `.cursor/`. An `AGENTS.md` in a subfolder changes the agent's
-behavior as much as the root one; without this rule, it would be C for being `.md`. Also gates, in any
-folder, are the files that git or the developer's machine run or reinterpret on their own:
-`.gitattributes`, `.gitmodules`, `.pre-commit-config.yaml` and `.husky/`.
+in any folder: `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`,
+`.cursorrules`, `.windsurfrules`, `.clinerules`, `.mcp.json`, `.agents/`, `.claude/`, `.codex/`, `.gemini/`
+and `.cursor/`. An `AGENTS.md` in a subfolder changes the agent's behavior as much as the root one; without
+this rule, it would be C for being `.md`. Also gates, in any folder, are the files that git or the
+developer's machine run or reinterpret on their own (`.gitattributes`, `.gitmodules`,
+`.pre-commit-config.yaml` and `.husky/`) and other services' CI (`.gitlab-ci.yml`, `.circleci/`,
+`azure-pipelines*.yml`, `Jenkinsfile`, `.buildkite/`, `bitbucket-pipelines.yml`, `.travis.yml`,
+`.woodpecker/`). A gate folder also counts as the entry itself: a symbolic link named `.claude` is a gate.
 
 ADR triggers: dependency manifests and lockfiles (`package.json`, `package-lock.json`,
 `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `pyproject.toml`, `requirements*.txt`, `poetry.lock`,
@@ -25,13 +28,14 @@ ADR triggers: dependency manifests and lockfiles (`package.json`, `package-lock.
 `.node-version`, `.python-version`, `.tool-versions`) and deploy (`Dockerfile`, `docker-compose*`,
 `compose.*`, `wrangler.toml`, `netlify.toml`, `vercel.json`, `fly.toml`, `Procfile`), in any folder,
 also for Go, Rust, Ruby, PHP, Java and Deno (`go.mod`, `Cargo.toml`, `Gemfile`, `composer.json`, `pom.xml`,
-`deno.json` and their lockfiles). Conservative on purpose: a patch bump also lands in A until CI can
+`deno.json`, `deno.jsonc` and their lockfiles). Conservative on purpose: a patch bump also lands in A until CI can
 read the version. The full list is in `fabrica/classe.py`, in the factory.
 
 Tests are never C: removing or weakening a test is the most common way for an agent to pass CI.
 Editing a test file is B, and the reviewer looks for weakening, even inside `docs/` or a C path of the
-project. **Removing or moving** a test file is A. The precedence is: gate, ADR trigger, the project's
-A path, test, C, B.
+project. **Removing or moving** a test file is A. A test is what `unittest` discovers (`test*.py`), what
+is in `tests/`, `test/`, `__tests__/` or `e2e/`, and other languages' test names (`*_test.go`, `*.test.*`,
+`*.spec.*`). The precedence is: gate, ADR trigger, the project's A path, test, C, B.
 
 When in doubt, the computation errs upward:
 - A patterns (gate, ADR trigger, the project's A path) match case-insensitively, because
