@@ -6,8 +6,14 @@ usam um cliente falso. Regras (ADR 0002):
 - Modelo cujo fornecedor não tem cliente é pulado, com o motivo.
 - Antes da primeira tentativa em cada modelo, o fornecedor conta a entrada, porque cada um tem o seu
   tokenizador. A contagem decide se a entrada cabe no limite do contexto e entra no custo máximo.
-- Antes de cada tentativa, o teto confere o custo máximo da chamada. Teto atingido para a tarefa: não se
+- Antes de cada tentativa, o livro confere o custo máximo da chamada com os tetos e grava a reserva; a chamada
+  só sai depois disso. Depois dela, a reserva é liquidada com o custo real. Teto atingido para a tarefa: não se
   troca para um modelo mais barato em silêncio, porque isso trocaria qualidade por orçamento sem ninguém ver.
+- Custo desconhecido conta o máximo: quando o pedido pode ter chegado ao fornecedor e o uso não voltou inteiro
+  (rede, erro no meio do stream, erro inesperado), a liquidação é pelo máximo, com o resultado `incerto`. Só
+  conta zero o erro que o fornecedor respondeu antes de gerar (`incerto=False` ou `sem_cobranca`).
+- Reserva aberta da tarefa (uma execução anterior parou entre a chamada e a liquidação) ou tarefa longa demais
+  para o teto: `PrecisaHumano`, sem chamar.
 - Erro transitório (429, 5xx, sobrecarga, rede) ou recusa: uma nova tentativa, respeitando o retry-after. Na
   segunda falha, ou com retry-after longo demais, o papel passa ao substituto, e a troca vai para o log. O que
   o fornecedor cobrou, mesmo de uma resposta que parou no meio, entra no gasto.
@@ -30,8 +36,8 @@ from decimal import Decimal
 from typing import Any, Protocol
 
 from . import esquema
-from .custo import (ErroCusto, Livro, Registro, TetoAtingido, Tetos, Uso, autorizar, custo_maximo, custo_real,
-                    saida_efetiva)
+from .custo import (ErroCusto, Livro, PrecisaResponsavel, Reserva, TetoAtingido, Tetos, Uso, custo_maximo,
+                    custo_real, saida_efetiva)
 from .roteamento import ErroRoteamento, Modelo, Roteamento, Tarefa, escolher, excede_contexto, preco_vencido
 
 TENTATIVAS_POR_MODELO = 2
@@ -67,12 +73,18 @@ class Resposta:
 
 class ErroTransitorio(Exception):
     """429, 5xx, sobrecarga ou rede. `retry_after` em segundos, quando o fornecedor informa. `uso` vem quando a
-    resposta parou no meio e o fornecedor já tinha contado tokens."""
+    resposta parou no meio e o fornecedor já tinha contado tokens.
 
-    def __init__(self, motivo: str, retry_after: float | None = None, uso: Uso | None = None):
+    `incerto` diz que não há como saber o que foi cobrado (rede, stream interrompido), e então a chamada conta o
+    máximo. É o padrão: só o cliente que recebeu uma resposta de erro do fornecedor, antes de gerar, passa
+    `incerto=False`."""
+
+    def __init__(self, motivo: str, retry_after: float | None = None, uso: Uso | None = None,
+                 incerto: bool = True):
         super().__init__(motivo)
         self.retry_after = retry_after
         self.uso = uso
+        self.incerto = incerto
 
 
 class Recusa(Exception):
@@ -110,6 +122,7 @@ class Resultado:
     modelo: Modelo
     saida: Any
     custo_usd: Decimal
+    motivos: tuple[str, ...] = ()  # por que os modelos antes deste ficaram de fora; vai para a descrição do PR
 
 
 def _agora() -> datetime:
@@ -133,24 +146,28 @@ class _Contexto:
     relogio: Callable[[], float]
     motivos: list[str] = field(default_factory=list)
 
-    def registrar(self, modelo: Modelo, tentativa: int, resultado: str, inicio: float | None = None,
-                  uso: Uso | None = None, custo: Decimal = Decimal(0), detalhe: str = "") -> None:
-        uso = uso or Uso(0, 0)
-        duracao = 0.0 if inicio is None else round(self.relogio() - inicio, 3)
-        self.livro.registrar(Registro(
-            em=_em_utc(self.agora).isoformat(), tarefa=self.pedido.tarefa, papel=self.pedido.papel,
-            fornecedor=modelo.fornecedor, modelo=modelo.chave, tentativa=tentativa, resultado=resultado,
-            entrada=uso.entrada, saida=uso.saida, cache_leitura=uso.cache_leitura, custo_usd=custo,
-            duracao_s=duracao, sha=self.pedido.sha, detalhe=detalhe))
-
-    def cobrado(self, modelo: Modelo, tentativa: int, inicio: float, uso: Uso | None,
-                maximo: Decimal | None) -> Decimal:
-        """O custo do que o fornecedor cobrou. Acima do máximo previsto, registra e para com `ErroCusto`."""
-        custo = custo_real(modelo, uso) if uso is not None else Decimal(0)
-        if maximo is not None and custo > maximo:
-            self.registrar(modelo, tentativa, "acima_do_maximo", inicio, uso, custo, f"máximo previsto US$ {maximo}")
-            raise ErroCusto(f"{modelo.chave}: custo real US$ {custo} acima do máximo previsto US$ {maximo}. "
-                            "A contagem de entrada ou o limite de saída estão errados, e o teto deixou de valer")
+    def liquidar(self, modelo: Modelo, reserva: Reserva, resultado: str, inicio: float, uso: Uso | None,
+                 incerto: bool = False, detalhe: str = "") -> Decimal:
+        """Liquida a reserva com o que o fornecedor cobrou. Incerto: pelo máximo. Acima do máximo: liquida com o
+        custo real e para com `ErroCusto`."""
+        duracao = round(self.relogio() - inicio, 3)
+        conhecido = custo_real(modelo, uso) if uso is not None else Decimal(0)
+        if incerto:
+            custo = max(reserva.maximo_usd, conhecido)
+            detalhe = f"{resultado}: {detalhe}" + (f"; uso parcial {uso}" if uso is not None else "")
+            resultado = "incerto"
+        else:
+            custo = conhecido
+        acima = custo > reserva.maximo_usd
+        if acima:
+            resultado = "acima_do_maximo"
+            detalhe = f"máximo previsto US$ {reserva.maximo_usd}; {detalhe}"
+        self.livro.liquidar(reserva, em=_em_utc(self.agora), resultado=resultado, custo=custo, uso=uso,
+                            duracao_s=duracao, detalhe=detalhe)
+        if acima:
+            raise ErroCusto(f"{modelo.chave}: custo real US$ {custo} acima do máximo previsto US$ "
+                            f"{reserva.maximo_usd}. A contagem de entrada ou o limite de saída estão errados, e o "
+                            "teto deixou de valer")
         return custo
 
 
@@ -166,7 +183,7 @@ def chamar(pedido: Pedido, roteamento: Roteamento, cliente: Cliente, livro: Livr
     ctx = _Contexto(pedido, livro, agora, relogio)
     ctx.motivos.extend(f"{chave}: {motivo}" for chave, motivo in escolha.pulados)
 
-    for n, modelo in enumerate(escolha.candidatos):
+    for modelo in escolha.candidatos:
         if not cliente.atende(modelo):
             ctx.motivos.append(f"{modelo.chave}: sem cliente para o fornecedor {modelo.fornecedor}")
             continue
@@ -175,6 +192,7 @@ def chamar(pedido: Pedido, roteamento: Roteamento, cliente: Cliente, livro: Livr
         motivo = ""
         for tentativa in range(1, TENTATIVAS_POR_MODELO + 1):
             inicio = relogio()
+            reserva: Reserva | None = None
             try:
                 if maximo is None:
                     tokens = cliente.contar(modelo, pedido)
@@ -185,20 +203,24 @@ def chamar(pedido: Pedido, roteamento: Roteamento, cliente: Cliente, livro: Livr
                     maximo = custo_maximo(modelo, tokens, max_saida)
                 # A validade é conferida de novo antes de cada tentativa: a meia-noite UTC pode passar durante
                 # a contagem ou a espera de um 429.
-                dia = _em_utc(agora).date()
-                vencido = preco_vencido(modelo, dia)
+                instante = _em_utc(agora)
+                vencido = preco_vencido(modelo, instante.date())
                 if vencido is not None:
                     motivo = vencido
                     break
-                autorizar(livro, tetos, pedido.tarefa, dia, maximo)
+                reserva = livro.reservar(tetos, em=instante, tarefa=pedido.tarefa, papel=pedido.papel,
+                                         fornecedor=modelo.fornecedor, modelo=modelo.chave, tentativa=tentativa,
+                                         maximo=maximo, sha=pedido.sha)
+                inicio = relogio()
                 resposta = cliente.chamar(modelo, pedido, max_saida)
-            except TetoAtingido as e:
-                ctx.registrar(modelo, tentativa, "bloqueada_teto", detalhe=str(e))
+            except PrecisaResponsavel as e:
+                raise PrecisaHumano(pedido.papel, [*ctx.motivos, str(e)]) from e
+            except TetoAtingido:
                 raise
             except ErroTransitorio as e:
                 motivo = f"erro transitório: {e}"
-                custo = ctx.cobrado(modelo, tentativa, inicio, e.uso, maximo)
-                ctx.registrar(modelo, tentativa, "transitorio", inicio, e.uso, custo, str(e))
+                if reserva is not None:
+                    ctx.liquidar(modelo, reserva, "transitorio", inicio, e.uso, e.incerto, str(e))
                 espera = roteamento.espera_padrao_s
                 if e.retry_after is not None:
                     espera = max(Decimal(0), Decimal(str(e.retry_after)))
@@ -208,29 +230,28 @@ def chamar(pedido: Pedido, roteamento: Roteamento, cliente: Cliente, livro: Livr
                 continue
             except Recusa as e:
                 motivo = f"recusa: {e}"
-                custo = ctx.cobrado(modelo, tentativa, inicio, e.uso, maximo)
-                ctx.registrar(modelo, tentativa, "recusa", inicio, e.uso, custo, str(e))
+                if reserva is not None:
+                    ctx.liquidar(modelo, reserva, "recusa", inicio, e.uso, e.uso is None, str(e))
                 continue
             except SaidaTruncada as e:
-                custo = ctx.cobrado(modelo, tentativa, inicio, e.uso, maximo)
-                ctx.registrar(modelo, tentativa, "truncada", inicio, e.uso, custo, str(e))
+                if reserva is not None:
+                    ctx.liquidar(modelo, reserva, "truncada", inicio, e.uso, detalhe=str(e))
                 raise
             except Exception as e:
-                ctx.registrar(modelo, tentativa, "erro", inicio, detalhe=f"{type(e).__name__}: {e}")
+                if reserva is not None:
+                    ctx.liquidar(modelo, reserva, "erro", inicio, getattr(e, "uso", None),
+                                 not getattr(e, "sem_cobranca", False), f"{type(e).__name__}: {e}")
                 raise
 
-            custo = ctx.cobrado(modelo, tentativa, inicio, resposta.uso, maximo)
             erros = esquema.validar(resposta.saida, pedido.schema) if pedido.schema is not None else []
             if erros:
                 motivo = f"saída fora do schema: {erros[0]}"
-                ctx.registrar(modelo, tentativa, "saida_invalida", inicio, resposta.uso, custo, erros[0])
+                ctx.liquidar(modelo, reserva, "saida_invalida", inicio, resposta.uso, detalhe=erros[0])
                 continue
-            ctx.registrar(modelo, tentativa, "ok", inicio, resposta.uso, custo)
-            return Resultado(modelo, resposta.saida, custo)
+            custo = ctx.liquidar(modelo, reserva, "ok", inicio, resposta.uso)
+            return Resultado(modelo, resposta.saida, custo, tuple(ctx.motivos))
 
         ctx.motivos.append(f"{modelo.chave}: {motivo}")
-        proximo = escolha.candidatos[n + 1].chave if n + 1 < len(escolha.candidatos) else "humano"
-        ctx.registrar(modelo, tentativa, "troca", detalhe=f"{modelo.chave} -> {proximo}: {motivo}")
 
     if escolha.humano_no_fim:
         ctx.motivos.append("a lista do papel termina em humano")

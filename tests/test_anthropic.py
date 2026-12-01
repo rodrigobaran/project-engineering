@@ -176,13 +176,13 @@ class TestStreaming(unittest.TestCase):
         with self.assertRaises(ErroTransitorio):
             c.chamar(HAIKU, pedido(), 64)
 
-    def test_escrita_de_cache_conta_como_entrada_dobrada(self):
+    def test_escrita_de_cache_vai_no_campo_dela(self):
         sse = ('event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":100,'
                '"cache_creation_input_tokens":1000,"output_tokens":1}}}\n\n'
                'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},'
                '"usage":{"output_tokens":5}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n')
         c, _ = cliente(RespostaHttp(200, {}, iter(sse.split("\n"))))
-        self.assertEqual(c.chamar(HAIKU, pedido(), 64).uso, Uso(2100, 5, 0))
+        self.assertEqual(c.chamar(HAIKU, pedido(), 64).uso, Uso(100, 5, 0, 1000))
 
     def test_stop_reason_inesperado_e_definitivo(self):
         sse = ('event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}\n\n'

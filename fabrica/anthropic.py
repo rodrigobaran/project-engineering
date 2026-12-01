@@ -13,6 +13,8 @@ https://platform.claude.com/docs/en/api/errors e https://platform.claude.com/doc
   da tabela de roteamento e do log.
 - Erros: 408, 429 e 5xx são transitórios (salvo `x-should-retry: false`). O 429 do limite de gasto do console
   é definitivo, porque é um teto. Os outros 4xx são definitivos.
+- Cobrança: a resposta de erro HTTP chega antes de gerar e não é cobrada (`incerto=False`, `sem_cobranca`).
+  Rede que cai, erro no meio do stream e stream sem fim são incertos: `chamada.py` conta o máximo.
 """
 from __future__ import annotations
 
@@ -46,6 +48,11 @@ class ErroFornecedor(Exception):
         self.status = status
         self.tipo = tipo
 
+    @property
+    def sem_cobranca(self) -> bool:
+        """Resposta de erro HTTP, antes de gerar: não é cobrada. Sem status, o erro veio no meio da resposta."""
+        return self.status is not None
+
 
 def schema_para_api(schema: Any) -> Any:
     """Cópia do schema no formato que a API aceita: sem as palavras de fora e com objetos fechados."""
@@ -67,12 +74,11 @@ def schema_para_api(schema: Any) -> Any:
 
 
 def _uso(bruto: Mapping[str, Any]) -> Uso:
-    # A escrita de cache custa até 2 vezes a entrada (TTL de 1 h). Este cliente não pede cache; se a API
-    # registrar escrita mesmo assim, ela conta como entrada dobrada, o lado seguro.
-    escrita = int(bruto.get("cache_creation_input_tokens") or 0)
-    return Uso(entrada=int(bruto.get("input_tokens") or 0) + 2 * escrita,
-               saida=int(bruto.get("output_tokens") or 0),
-               cache_leitura=int(bruto.get("cache_read_input_tokens") or 0))
+    # A escrita de cache tem preço próprio (até 2 vezes a entrada, com TTL de 1 h). Este cliente não pede cache;
+    # se a API registrar escrita mesmo assim, ela vai no campo dela e é cobrada pelo preço dela.
+    return Uso(entrada=int(bruto.get("input_tokens") or 0), saida=int(bruto.get("output_tokens") or 0),
+               cache_leitura=int(bruto.get("cache_read_input_tokens") or 0),
+               cache_escrita=int(bruto.get("cache_creation_input_tokens") or 0))
 
 
 def _eventos(linhas: Iterator[str]) -> Iterator[tuple[str, dict]]:
@@ -165,7 +171,7 @@ class ClienteAnthropic:
         if resposta.cabecalhos.get("x-should-retry", "").lower() == "false":
             raise ErroFornecedor(motivo, resposta.status, tipo)
         if resposta.status in (408, 429) or resposta.status >= 500:
-            raise ErroTransitorio(motivo, retry_after)
+            raise ErroTransitorio(motivo, retry_after, incerto=False)
         raise ErroFornecedor(motivo, resposta.status, tipo)
 
     # --- contagem --------------------------------------------------------------------------------------

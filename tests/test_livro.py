@@ -1,0 +1,539 @@
+"""Livro de custo com reserva (ADR 0003, decisão 2): corrida, resposta perdida, liquidação, viradas e armazéns."""
+import base64
+import hashlib
+import json
+import tempfile
+import threading
+import unittest
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+from fabrica import chamada, custo, roteamento
+from fabrica.chamada import ErroTransitorio, Pedido, PrecisaHumano, Resposta
+from fabrica.custo import ErroCusto, Livro, Mes, PrecisaResponsavel, TetoAtingido, Tetos, Uso
+from fabrica.estado import (ArmazemGitHub, ArmazemPasta, ErroEstado, RespostaPerdida, VersaoDesatualizada)
+from fabrica.transporte import ErroRede, RespostaHttp
+from tests.test_orquestrador import ClienteFalso
+
+AGORA = datetime(2026, 11, 20, 15, 0, tzinfo=UTC)
+TETOS = Tetos(Decimal(5), Decimal(20), Decimal(100))
+GRANDE = Tetos(Decimal(1000), Decimal(1000), Decimal(1000))
+ROTA = roteamento.carregar()
+
+
+class ArmazemMemoria:
+    """Escrita condicional em memória, com trava: o mesmo contrato do GitHub, para corridas de verdade."""
+
+    def __init__(self):
+        self.arquivos: dict[str, str] = {}
+        self.trava = threading.Lock()
+        self.escritas = 0
+
+    @staticmethod
+    def _versao(texto):
+        return hashlib.sha256(texto.encode()).hexdigest()
+
+    def ler(self, caminho):
+        with self.trava:
+            texto = self.arquivos.get(caminho)
+        return (None, None) if texto is None else (texto, self._versao(texto))
+
+    def gravar(self, caminho, conteudo, versao, mensagem):
+        with self.trava:
+            atual = self.arquivos.get(caminho)
+            if (None if atual is None else self._versao(atual)) != versao:
+                raise VersaoDesatualizada(caminho)
+            self.arquivos[caminho] = conteudo
+            self.escritas += 1
+
+
+class ArmazemComGancho(ArmazemMemoria):
+    """Roda `antes` (uma vez) logo antes da primeira escrita, e pode perder a resposta da escrita."""
+
+    def __init__(self, antes=None, perder_resposta=0, perder_sem_gravar=0):
+        super().__init__()
+        self.antes = antes
+        self.perder_resposta = perder_resposta  # grava e diz que a resposta se perdeu
+        self.perder_sem_gravar = perder_sem_gravar  # não grava e diz que a resposta se perdeu
+
+    def gravar(self, caminho, conteudo, versao, mensagem):
+        if self.antes is not None:
+            antes, self.antes = self.antes, None
+            antes()
+        if self.perder_sem_gravar:
+            self.perder_sem_gravar -= 1
+            raise RespostaPerdida("tempo limite")
+        super().gravar(caminho, conteudo, versao, mensagem)
+        if self.perder_resposta:
+            self.perder_resposta -= 1
+            raise RespostaPerdida("tempo limite")
+
+
+def reservar(livro, tarefa="t1", maximo="1", em=AGORA, tetos=TETOS):
+    return livro.reservar(tetos, em=em, tarefa=tarefa, papel="planejador", fornecedor="anthropic",
+                          modelo="opus-5-5", tentativa=1, maximo=Decimal(maximo), sha="abc")
+
+
+def liquidar(livro, reserva, valor="0.5", em=AGORA, resultado="ok"):
+    return livro.liquidar(reserva, em=em, resultado=resultado, custo=Decimal(valor))
+
+
+class TestCorrida(unittest.TestCase):
+    def test_escrita_recusada_reautoriza_com_o_gasto_novo(self):
+        # Dois processos leem o mesmo livro vazio; o segundo grava primeiro. O primeiro precisa somar de novo,
+        # e então o teto do dia (5) não comporta os dois (3 + 3).
+        armazem = ArmazemComGancho()
+        outro = Livro(armazem)
+        tetos = Tetos(Decimal(5), Decimal(5), Decimal(100))
+        armazem.antes = lambda: reservar(outro, tarefa="t2", maximo="3", tetos=tetos)
+        with self.assertRaisesRegex(TetoAtingido, "dia"):
+            reservar(Livro(armazem), tarefa="t1", maximo="3", tetos=tetos)
+        mes = Livro(armazem).mes(AGORA)
+        self.assertEqual(len(mes.reservas), 1)
+
+    def test_escrita_recusada_que_ainda_cabe_grava_na_segunda_volta(self):
+        armazem = ArmazemComGancho()
+        armazem.antes = lambda: reservar(Livro(armazem), tarefa="t2", maximo="3")
+        reservar(Livro(armazem), tarefa="t1", maximo="3")
+        self.assertEqual(len(Livro(armazem).mes(AGORA).reservas), 2)
+
+    def test_muitas_reservas_simultaneas_nunca_passam_do_teto(self):
+        armazem = ArmazemMemoria()
+        tetos = Tetos(Decimal(100), Decimal(10), Decimal(100))  # o do dia comporta 10 de 1
+        resultados = []
+
+        def tentar(n):
+            try:
+                reservar(Livro(armazem, corridas=200), tarefa=f"t{n}", maximo="1", tetos=tetos)
+                resultados.append("ok")
+            except TetoAtingido:
+                resultados.append("teto")
+
+        threads = [threading.Thread(target=tentar, args=(n,)) for n in range(30)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(resultados.count("ok"), 10)
+        self.assertEqual(Livro(armazem).gastos("x", AGORA).dia, Decimal(10))
+
+    def test_corridas_demais_param_sem_reservar(self):
+        class SempreOutro(ArmazemMemoria):
+            def gravar(self, caminho, conteudo, versao, mensagem):
+                raise VersaoDesatualizada(caminho)
+
+        armazem = SempreOutro()
+        with self.assertRaisesRegex(ErroCusto, "mudou 3 vezes"):
+            reservar(Livro(armazem, corridas=3))
+        self.assertEqual(armazem.arquivos, {})
+
+
+class TestRespostaPerdida(unittest.TestCase):
+    def test_reserva_que_entrou_nao_e_gravada_de_novo(self):
+        armazem = ArmazemComGancho(perder_resposta=1)
+        livro = Livro(armazem)
+        reserva = reservar(livro)
+        self.assertEqual(list(livro.mes(AGORA).reservas), [reserva.id])
+        self.assertEqual(armazem.escritas, 1)
+
+    def test_reserva_que_nao_entrou_e_gravada_de_novo(self):
+        armazem = ArmazemComGancho(perder_sem_gravar=1)
+        reserva = reservar(Livro(armazem))
+        self.assertEqual(list(Livro(armazem).mes(AGORA).reservas), [reserva.id])
+
+    def test_liquidacao_que_entrou_nao_vira_liquidacao_dupla(self):
+        armazem = ArmazemComGancho()
+        livro = Livro(armazem)
+        reserva = reservar(livro)
+        armazem.perder_resposta = 1
+        liquidar(livro, reserva)
+        self.assertEqual(len(livro.mes(AGORA).liquidacoes), 1)
+
+    def test_resposta_perdida_na_ultima_volta_ainda_confere_o_livro(self):
+        armazem = ArmazemComGancho(perder_resposta=1)
+        reserva = reservar(Livro(armazem, corridas=1))
+        self.assertIn(reserva.id, Livro(armazem).mes(AGORA).reservas)
+
+
+class TestLiquidacao(unittest.TestCase):
+    def setUp(self):
+        self.livro = Livro(ArmazemMemoria())
+
+    def test_reserva_aberta_conta_o_maximo_e_a_liquidada_o_real(self):
+        r = reservar(self.livro, maximo="2")
+        self.assertEqual(self.livro.gastos("t1", AGORA).tarefa, Decimal(2))
+        liquidar(self.livro, r, "0.3")
+        self.assertEqual(self.livro.gastos("t1", AGORA), custo.Gastos(Decimal("0.3"), Decimal("0.3"), Decimal("0.3")))
+
+    def test_liquidacao_dupla_e_erro(self):
+        r = reservar(self.livro)
+        liquidar(self.livro, r)
+        with self.assertRaisesRegex(ErroCusto, "segunda liquidação"):
+            liquidar(self.livro, r, "0.1")
+
+    def test_custo_negativo_e_erro(self):
+        r = reservar(self.livro)
+        with self.assertRaises(ErroCusto):
+            liquidar(self.livro, r, "-0.01")
+        with self.assertRaises(ErroCusto):
+            reservar(self.livro, maximo="-1")
+        with self.assertRaises(ErroCusto):
+            custo.custo_real(ROTA.modelos["opus-5-5"], Uso(-1, 0))
+
+    def test_linha_com_custo_negativo_no_arquivo_e_erro(self):
+        r = reservar(self.livro)
+        linha = json.dumps({"tipo": "liquidacao", "id": r.id, "em": AGORA.isoformat(), "resultado": "manual",
+                            "entrada": 0, "saida": 0, "cache_leitura": 0, "cache_escrita": 0, "custo_usd": "-1",
+                            "duracao_s": 0, "detalhe": ""})
+        texto, _ = self.livro.armazem.ler(r.arquivo)
+        with self.assertRaisesRegex(ErroCusto, "negativo"):
+            Mes.ler(texto + linha + "\n", r.arquivo)
+
+    def test_linhas_que_nao_fecham_sao_erro(self):
+        r = reservar(self.livro)
+        texto, _ = self.livro.armazem.ler(r.arquivo)
+        reserva = json.loads(texto)
+        casos = {
+            "tipo desconhecido": dict(reserva, tipo="ajuste"),
+            "campo a mais": dict(reserva, extra=1),
+            "campo faltando": {k: v for k, v in reserva.items() if k != "maximo_usd"},
+            "sem fuso": dict(reserva, em="2026-11-20T15:00:00"),
+            "de outro mês": dict(reserva, id="x", em="2026-10-20T15:00:00+00:00"),
+            "custo como número": dict(reserva, id="y", maximo_usd=1.5),
+        }
+        for nome, linha in casos.items():
+            with self.subTest(nome), self.assertRaises(ErroCusto):
+                Mes.ler(json.dumps(linha) + "\n", r.arquivo)
+        with self.assertRaisesRegex(ErroCusto, "repetida"):
+            Mes.ler(texto + texto, r.arquivo)
+        liquidacao = {"tipo": "liquidacao", "id": "outra", "em": AGORA.isoformat(), "resultado": "ok", "entrada": 0,
+                      "saida": 0, "cache_leitura": 0, "cache_escrita": 0, "custo_usd": "0", "duracao_s": 0}
+        with self.assertRaisesRegex(ErroCusto, "sem reserva"):
+            Mes.ler(texto + json.dumps(liquidacao) + "\n", r.arquivo)
+
+    def test_conciliacao_so_depois_de_incerto_e_troca_o_valor(self):
+        r = reservar(self.livro, maximo="2")
+        liquidar(self.livro, r, "2", resultado="incerto")
+        texto, _ = self.livro.armazem.ler(r.arquivo)
+        conciliacao = json.dumps({"tipo": "conciliacao", "id": r.id, "em": AGORA.isoformat(), "custo_usd": "0.4",
+                                  "detalhe": "valor do console"})
+        mes = Mes.ler(texto + conciliacao + "\n", r.arquivo)
+        self.assertEqual(mes.gasto(r.id), Decimal("0.4"))
+        with self.assertRaisesRegex(ErroCusto, "segunda conciliação"):
+            Mes.ler(texto + conciliacao + "\n" + conciliacao + "\n", r.arquivo)
+        outra = reservar(self.livro, tarefa="t2")
+        liquidar(self.livro, outra)
+        texto, _ = self.livro.armazem.ler(r.arquivo)
+        with self.assertRaisesRegex(ErroCusto, "incerto"):
+            Mes.ler(texto + conciliacao.replace(r.id, outra.id) + "\n", r.arquivo)
+
+    def test_reserva_aberta_da_tarefa_vai_para_o_responsavel(self):
+        reservar(self.livro, maximo="0.1")  # uma execução anterior parou depois de reservar
+        with self.assertRaisesRegex(PrecisaResponsavel, "está aberta"):
+            reservar(self.livro, maximo="0.1")
+        reservar(self.livro, tarefa="t2", maximo="0.1")  # outra tarefa segue
+        self.assertEqual(len(self.livro.abertas(AGORA, "t1")), 1)
+
+    def test_fechar_a_mao_libera_a_tarefa(self):
+        r = reservar(self.livro, maximo="0.1")
+        liquidar(self.livro, r, "0.05", resultado="manual")
+        reservar(self.livro, maximo="0.1")
+
+
+class TestViradas(unittest.TestCase):
+    def setUp(self):
+        self.livro = Livro(ArmazemMemoria())
+
+    def test_virada_do_dia_zera_o_teto_do_dia_e_nao_o_da_tarefa(self):
+        ontem = AGORA - timedelta(days=1)
+        liquidar(self.livro, reservar(self.livro, tarefa="t1", maximo="4", em=ontem), "4", em=ontem)
+        liquidar(self.livro, reservar(self.livro, tarefa="t2", maximo="15", em=ontem, tetos=GRANDE), "15", em=ontem)
+        gastos = self.livro.gastos("t1", AGORA)
+        self.assertEqual((gastos.tarefa, gastos.dia, gastos.mes), (Decimal(4), Decimal(0), Decimal(19)))
+        with self.assertRaisesRegex(TetoAtingido, "tarefa"):
+            reservar(self.livro, tarefa="t1", maximo="1.01")
+
+    def test_virada_do_mes_le_o_anterior_para_a_tarefa(self):
+        fim = datetime(2026, 11, 30, 23, 59, tzinfo=UTC)
+        inicio = datetime(2026, 12, 1, 0, 1, tzinfo=UTC)
+        liquidar(self.livro, reservar(self.livro, maximo="4", em=fim), "4", em=fim)
+        gastos = self.livro.gastos("t1", inicio)
+        self.assertEqual((gastos.tarefa, gastos.dia, gastos.mes), (Decimal(4), Decimal(0), Decimal(0)))
+        with self.assertRaisesRegex(TetoAtingido, "tarefa"):
+            reservar(self.livro, maximo="1.01", em=inicio)
+        r = reservar(self.livro, maximo="1", em=inicio)
+        self.assertEqual((r.arquivo, r.tarefa_desde.isoformat()), ("custo/2026-12.jsonl", "2026-11-30"))
+
+    def test_virada_de_janeiro(self):
+        r = reservar(self.livro, em=datetime(2026, 12, 31, 23, 0, tzinfo=UTC))
+        liquidar(self.livro, r, em=datetime(2027, 1, 1, 1, 0, tzinfo=UTC))
+        self.assertEqual(self.livro.gastos("t1", datetime(2027, 1, 1, 2, 0, tzinfo=UTC)).tarefa, Decimal("0.5"))
+
+    def test_liquidacao_vai_para_o_mes_da_reserva(self):
+        r = reservar(self.livro, em=datetime(2026, 11, 30, 23, 59, tzinfo=UTC))
+        liquidar(self.livro, r, em=datetime(2026, 12, 1, 0, 2, tzinfo=UTC))
+        self.assertIn(r.id, self.livro.mes(datetime(2026, 11, 5, tzinfo=UTC)).liquidacoes)
+        self.assertIsNone(self.livro.armazem.ler("custo/2026-12.jsonl")[0])
+
+    def test_reserva_aberta_do_mes_anterior_conta_no_mes_corrente(self):
+        reservar(self.livro, tarefa="velha", maximo="30", em=datetime(2026, 10, 31, 23, 0, tzinfo=UTC),
+                 tetos=GRANDE)
+        gastos = self.livro.gastos("t1", AGORA)
+        self.assertEqual(gastos.mes, Decimal(30))
+        tetos = Tetos(Decimal(100), Decimal(100), Decimal(50))
+        with self.assertRaisesRegex(TetoAtingido, "mês 2026-11"):
+            reservar(self.livro, maximo="20.01", tetos=tetos)
+
+    def test_teto_do_mes(self):
+        for n in range(4):
+            dia = AGORA - timedelta(days=n + 1)
+            liquidar(self.livro, reservar(self.livro, tarefa=f"t{n}", maximo="19", em=dia, tetos=GRANDE), "19",
+                     em=dia)
+        tetos = Tetos(Decimal(5), Decimal(20), Decimal(80))
+        with self.assertRaisesRegex(TetoAtingido, "mês"):
+            reservar(self.livro, tarefa="nova", maximo="4.01", tetos=tetos)  # 76 + 4,01: cabe no dia, não em 80
+        reservar(self.livro, tarefa="nova", maximo="4.01")  # o de 100 comporta
+
+    def test_tarefa_que_comecou_antes_do_mes_anterior_vai_para_o_responsavel(self):
+        outubro = datetime(2026, 10, 31, 22, 0, tzinfo=UTC)
+        novembro = datetime(2026, 11, 30, 22, 0, tzinfo=UTC)
+        liquidar(self.livro, reservar(self.livro, maximo="1", em=outubro), "1", em=outubro)
+        liquidar(self.livro, reservar(self.livro, maximo="1", em=novembro), "1", em=novembro)
+        with self.assertRaisesRegex(PrecisaResponsavel, "começou em 2026-10-31"):
+            reservar(self.livro, maximo="1", em=datetime(2026, 12, 1, 1, 0, tzinfo=UTC))
+
+    def test_instante_sem_fuso_e_erro(self):
+        with self.assertRaises(ErroCusto):
+            reservar(self.livro, em=datetime(2026, 11, 20, 15, 0))
+
+
+class TestCacheDeEscrita(unittest.TestCase):
+    def test_escrita_tem_preco_proprio_e_nao_infla_a_faixa(self):
+        haiku = ROTA.modelos["haiku-5-5"]
+        # 60 mil de entrada + 30 mil de escrita = 90 mil: ainda na base. Antes, a escrita contava dobrada como
+        # entrada (60 + 60 = 120 mil) e levava a chamada à faixa longa.
+        self.assertEqual(custo.custo_real(haiku, Uso(60_000, 0, 0, 30_000)), Decimal("0.012000"))  # 0,006 + 0,006
+
+    def test_maximo_cobre_a_entrada_toda_escrita_em_cache(self):
+        opus = ROTA.modelos["opus-5-5"]
+        maximo = custo.custo_maximo(opus, 10_000, 1_000)
+        self.assertGreaterEqual(maximo, custo.custo_real(opus, Uso(0, 1_000, 0, 10_000)))
+
+    def test_fornecedor_sem_preco_de_escrita_nao_muda_o_maximo(self):
+        sol = ROTA.modelos["gpt-6-2-sol"]
+        self.assertEqual(custo.custo_maximo(sol, 250_000, 1), Decimal("0.500010"))  # 250 mil a 2, 1 a 10
+
+
+class TestChamadaComLivro(unittest.TestCase):
+    def setUp(self):
+        self.armazem = ArmazemMemoria()
+        self.livro = Livro(self.armazem)
+
+    def chamar(self, cliente, tarefa="t1"):
+        pedido = Pedido(tarefa=tarefa, papel="planejador", sha="s", tokens_entrada=10_000, max_saida=16_000,
+                        conteudo="x")
+        return chamada.chamar(pedido, ROTA, cliente, self.livro, TETOS, agora=lambda: AGORA,
+                              dormir=lambda _: None, relogio=lambda: 0.0)
+
+    def test_a_chamada_so_sai_depois_da_reserva_gravada(self):
+        livro = self.livro
+
+        class Conferente(ClienteFalso):
+            def chamar(self, modelo, pedido, max_saida):
+                abertas = livro.abertas(AGORA, "t1")
+                assert len(abertas) == 1 and abertas[0].modelo == modelo.chave, "chamada sem reserva gravada"
+                return super().chamar(modelo, pedido, max_saida)
+
+        self.chamar(Conferente({"fable-5-2": [Resposta({"ok": True}, Uso(1, 1))]}))
+        self.assertEqual(self.livro.abertas(AGORA), [])
+
+    def test_livro_fora_do_ar_nao_chama(self):
+        class Fora(ArmazemMemoria):
+            def ler(self, caminho):
+                raise ErroEstado("HTTP 503")
+
+        self.livro = Livro(Fora())
+        cliente = ClienteFalso({"fable-5-2": [Resposta({"ok": True}, Uso(1, 1))]})
+        with self.assertRaises(ErroEstado):
+            self.chamar(cliente)
+        self.assertEqual(cliente.chamadas, [])
+
+    def test_retomada_com_reserva_aberta_precisa_humano_sem_chamar(self):
+        reservar(self.livro, maximo="0.8")
+        cliente = ClienteFalso({"fable-5-2": [Resposta({"ok": True}, Uso(1, 1))]})
+        with self.assertRaises(PrecisaHumano) as erro:
+            self.chamar(cliente)
+        self.assertIn("está aberta", erro.exception.motivos[-1])
+        self.assertEqual(cliente.chamadas, [])
+
+    def test_rede_que_cai_depois_do_envio_conta_o_maximo(self):
+        cliente = ClienteFalso({"fable-5-2": [ErroTransitorio("rede: conexão caiu"),
+                                              Resposta({"ok": True}, Uso(1, 1))]})
+        self.chamar(cliente)
+        primeira = list(self.livro.mes(AGORA).liquidacoes.values())[0]
+        self.assertEqual((primeira.resultado, primeira.custo_usd), ("incerto", Decimal("0.800000")))
+
+    def test_liquidacao_que_falha_deixa_a_reserva_aberta(self):
+        class LiquidacaoFora(ArmazemMemoria):
+            def gravar(self, caminho, conteudo, versao, mensagem):
+                if '"liquidacao"' in conteudo:
+                    raise ErroEstado("HTTP 403")
+                super().gravar(caminho, conteudo, versao, mensagem)
+
+        self.livro = Livro(LiquidacaoFora())
+        with self.assertRaises(ErroEstado):
+            self.chamar(ClienteFalso({"fable-5-2": [Resposta({"ok": True}, Uso(1, 1))]}))
+        self.assertEqual(len(self.livro.abertas(AGORA, "t1")), 1)  # conta pelo máximo até o responsável fechar
+
+
+# --- armazéns ------------------------------------------------------------------------------------------
+
+
+class TransporteGitHub:
+    """Responde por (método, caminho sem a query), na ordem, e anota cada requisição."""
+
+    def __init__(self, respostas):
+        self.respostas = list(respostas)
+        self.requisicoes = []
+
+    def enviar(self, requisicao):
+        self.requisicoes.append(requisicao)
+        item = self.respostas.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        status, corpo = item
+        texto = corpo if isinstance(corpo, str) else json.dumps(corpo)
+        return RespostaHttp(status, {}, iter(texto.split("\n")))
+
+
+def arquivo_github(texto, sha="abc123"):
+    return {"type": "file", "sha": sha, "encoding": "base64", "size": len(texto.encode()),
+            "content": base64.encodebytes(texto.encode()).decode()}
+
+
+class TestArmazemGitHub(unittest.TestCase):
+    def armazem(self, *respostas):
+        t = TransporteGitHub(respostas)
+        return ArmazemGitHub("dono/fabrica-estado", "tok-segredo", t), t
+
+    def test_le_o_arquivo_e_o_sha(self):
+        a, t = self.armazem((200, arquivo_github("linha\n")))
+        self.assertEqual(a.ler("custo/2026-11.jsonl"), ("linha\n", "abc123"))
+        r = t.requisicoes[0]
+        self.assertEqual((r.metodo, r.url),
+                         ("GET", "https://api.github.com/repos/dono/fabrica-estado/contents/custo/2026-11.jsonl?ref=main"))
+        self.assertEqual(r.cabecalhos["authorization"], "Bearer tok-segredo")
+
+    def test_arquivo_que_nao_existe(self):
+        a, _ = self.armazem((404, {"message": "Not Found"}))
+        self.assertEqual(a.ler("custo/2026-11.jsonl"), (None, None))
+
+    def test_arquivo_acima_de_1_mb_vem_pelo_blob(self):
+        grande = {"type": "file", "sha": "s1", "encoding": "none", "size": 2_000_000, "content": ""}
+        blob = {"sha": "s1", "encoding": "base64", "content": base64.b64encode(b"x\n").decode()}
+        a, t = self.armazem((200, grande), (200, blob))
+        self.assertEqual(a.ler("custo/2026-11.jsonl"), ("x\n", "s1"))
+        self.assertTrue(t.requisicoes[1].url.endswith("/git/blobs/s1"))
+
+    def test_grava_com_o_sha_lido(self):
+        a, t = self.armazem((200, {"content": {}}))
+        a.gravar("custo/2026-11.jsonl", "a\n", "abc123", "custo: reserva x")
+        corpo = json.loads(t.requisicoes[0].corpo)
+        self.assertEqual((t.requisicoes[0].metodo, corpo["sha"], corpo["branch"]), ("PUT", "abc123", "main"))
+        self.assertEqual(base64.b64decode(corpo["content"]), b"a\n")
+
+    def test_arquivo_novo_vai_sem_sha(self):
+        a, t = self.armazem((201, {"content": {}}))
+        a.gravar("custo/2026-11.jsonl", "a\n", None, "m")
+        self.assertNotIn("sha", json.loads(t.requisicoes[0].corpo))
+
+    def test_sha_desatualizado_e_corrida(self):
+        # Resposta montada a partir da documentação (409 Conflict) e do texto que a API devolve; conferir com o
+        # repositório de estado de verdade quando ele existir.
+        conflito = {"message": "custo/2026-11.jsonl does not match abc123", "status": "409"}
+        a, _ = self.armazem((409, conflito))
+        with self.assertRaises(VersaoDesatualizada):
+            a.gravar("custo/2026-11.jsonl", "a\n", "abc123", "m")
+        criado_junto = {"message": "Invalid request.\n\n\"sha\" wasn't supplied.", "status": "422"}
+        a, _ = self.armazem((422, criado_junto))
+        with self.assertRaises(VersaoDesatualizada):
+            a.gravar("custo/2026-11.jsonl", "a\n", None, "m")
+
+    def test_outros_erros_nao_sao_corrida(self):
+        a, _ = self.armazem((422, {"message": "Invalid request. content is not valid Base64"}))
+        with self.assertRaises(ErroEstado) as erro:
+            a.gravar("custo/2026-11.jsonl", "a\n", None, "m")
+        self.assertNotIsInstance(erro.exception, (VersaoDesatualizada, RespostaPerdida))
+        a, _ = self.armazem((403, {"message": "Resource not accessible by integration"}))
+        with self.assertRaises(ErroEstado):
+            a.gravar("custo/2026-11.jsonl", "a\n", None, "m")
+
+    def test_escrita_sem_resposta_e_resposta_perdida(self):
+        for item in (ErroRede("tempo limite"), (502, "<html>")):
+            a, _ = self.armazem(item)
+            with self.subTest(item), self.assertRaises(RespostaPerdida):
+                a.gravar("custo/2026-11.jsonl", "a\n", "abc123", "m")
+
+    def test_leitura_que_falha_para(self):
+        for item in (ErroRede("caiu"), (500, "x"), (200, {"type": "dir"}), (200, {"type": "file", "sha": "s",
+                                                                                     "encoding": "base64",
+                                                                                     "content": "@@@", "size": 3})):
+            a, _ = self.armazem(item)
+            with self.subTest(item), self.assertRaises(ErroEstado):
+                a.ler("custo/2026-11.jsonl")
+
+    def test_token_nunca_aparece(self):
+        a, _ = self.armazem()
+        self.assertNotIn("tok-segredo", repr(a))
+
+    def test_configuracao(self):
+        with self.assertRaises(ErroEstado):
+            ArmazemGitHub("sem-barra", "tok")
+        with self.assertRaises(ErroEstado):
+            ArmazemGitHub("dono/repo", " ")
+        a = ArmazemGitHub.do_ambiente({"ORQ_ESTADO_REPO": "dono/fabrica-estado", "ORQ_ESTADO_TOKEN": "t",
+                                       "ORQ_ESTADO_BRANCH": "livro"})
+        self.assertEqual((a.repo, a.branch), ("dono/fabrica-estado", "livro"))
+
+    def test_caminho_fora_do_formato_e_recusado(self):
+        a, t = self.armazem()
+        for caminho in ("../segredo.jsonl", "custo/2026-11.txt", "custo/../../x.jsonl", "/custo/a.jsonl"):
+            with self.subTest(caminho), self.assertRaises(ErroEstado):
+                a.ler(caminho)
+        self.assertEqual(t.requisicoes, [])
+
+    def test_livro_inteiro_pelo_github(self):
+        # Reserva e liquidação contra o transporte falso: leitura, escrita com sha, nova leitura, nova escrita.
+        a, t = self.armazem((404, {}), (404, {}), (201, {}))
+        r = reservar(Livro(a))
+        linha = t.requisicoes[2]
+        self.assertNotIn("sha", json.loads(linha.corpo))
+        texto = base64.b64decode(json.loads(linha.corpo)["content"]).decode()
+        t.respostas += [(200, arquivo_github(texto, "s2")), (200, {})]
+        liquidar(Livro(a), r)
+        self.assertEqual(json.loads(t.requisicoes[-1].corpo)["sha"], "s2")
+
+
+class TestArmazemPasta(unittest.TestCase):
+    def test_escrita_condicional(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a = ArmazemPasta(Path(tmp))
+            self.assertEqual(a.ler("custo/2026-11.jsonl"), (None, None))
+            a.gravar("custo/2026-11.jsonl", "a\n", None, "m")
+            texto, versao = a.ler("custo/2026-11.jsonl")
+            with self.assertRaises(VersaoDesatualizada):
+                a.gravar("custo/2026-11.jsonl", "b\n", None, "m")
+            a.gravar("custo/2026-11.jsonl", texto + "b\n", versao, "m")
+            with self.assertRaises(VersaoDesatualizada):
+                a.gravar("custo/2026-11.jsonl", "c\n", versao, "m")
+            self.assertEqual(a.ler("custo/2026-11.jsonl")[0], "a\nb\n")
+            self.assertEqual(sorted(p.name for p in (Path(tmp) / "custo").iterdir()), ["2026-11.jsonl"])
+
+    def test_caminho_fora_do_formato(self):
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(ErroEstado):
+            ArmazemPasta(Path(tmp)).ler("../fora.jsonl")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -33,7 +33,7 @@ PRAZO_CONFERENCIA_DIAS = 90
 
 _CHAVES_RAIZ = {"limite_contexto", "espera_padrao_s", "espera_maxima_s", "executores", "modelos", "papeis"}
 _CHAVES_MODELO = {"fornecedor", "id", "contexto", "saida_max", "preco", "sem_retencao_zero"}
-_CHAVES_PRECO = {"entrada", "saida", "cache_leitura", "faixa", "conferido_em", "fonte", "valido_ate"}
+_CHAVES_PRECO = {"entrada", "saida", "cache_leitura", "cache_escrita", "faixa", "conferido_em", "fonte", "valido_ate"}
 _CHAVES_FAIXA = {"acima_de", "entrada", "saida"}
 _CHAVES_PAPEL = {"candidatos", "agente", "revisor", "revisa", "para_autores"}
 
@@ -64,6 +64,7 @@ class Preco:
     conferido_em: date | None = None  # obrigatório no arquivo; opcional aqui para preços montados em teste
     fonte: str | None = None
     valido_ate: date | None = None  # último dia do preço declarado, quando o fornecedor já anunciou o fim
+    cache_escrita: Decimal | None = None  # sem valor declarado, a escrita de cache custa o preço de entrada
 
     def vigente(self, tokens_entrada: int) -> tuple[Decimal, Decimal, Decimal]:
         """(entrada, saída, leitura de cache) por milhão para uma chamada com essa entrada."""
@@ -72,6 +73,16 @@ class Preco:
             return self.faixa.entrada, self.faixa.saida, self.faixa.entrada
         cache = self.cache_leitura if self.cache_leitura is not None else self.entrada
         return self.entrada, self.saida, cache
+
+    def escrita_cache(self, tokens_entrada: int) -> Decimal:
+        """Escrita de cache por milhão para uma chamada com essa entrada. Sem valor declarado, custa o mesmo que
+        a entrada (fornecedor que não cobra a escrita à parte). Acima da faixa, a escrita guarda a proporção
+        declarada sobre a entrada, e nunca fica abaixo da entrada da faixa."""
+        base = self.cache_escrita if self.cache_escrita is not None else self.entrada
+        if self.faixa is not None and tokens_entrada > self.faixa.acima_de:
+            fator = base / self.entrada if self.entrada else Decimal(1)
+            return self.faixa.entrada * max(fator, Decimal(1))
+        return base
 
 
 @dataclass(frozen=True)
@@ -176,6 +187,7 @@ def _preco(dados: Any, onde: str) -> Preco:
         faixa = Faixa(_inteiro(f["acima_de"], f"{onde}.faixa.acima_de"),
                       _decimal(f["entrada"], f"{onde}.faixa.entrada"), _decimal(f["saida"], f"{onde}.faixa.saida"))
     cache = _decimal(dados["cache_leitura"], f"{onde}.cache_leitura") if "cache_leitura" in dados else None
+    escrita = _decimal(dados["cache_escrita"], f"{onde}.cache_escrita") if "cache_escrita" in dados else None
     for chave in ("conferido_em", "fonte"):
         if chave not in dados:
             raise ErroRoteamento(f"{onde}: falta '{chave}': preço sem fonte e sem data não tem como ser conferido")
@@ -187,7 +199,7 @@ def _preco(dados: Any, onde: str) -> Preco:
     if valido is not None and valido < conferido:
         raise ErroRoteamento(f"{onde}: valido_ate antes de conferido_em")
     return Preco(_decimal(dados["entrada"], f"{onde}.entrada"), _decimal(dados["saida"], f"{onde}.saida"), cache, faixa,
-                 conferido, fonte, valido)
+                 conferido, fonte, valido, escrita)
 
 
 def _data(valor: Any, onde: str) -> date:

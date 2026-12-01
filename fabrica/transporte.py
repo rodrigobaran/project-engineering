@@ -32,16 +32,19 @@ class ErroRede(Exception):
 class RedirecionamentoRecusado(Exception):
     """O servidor respondeu com um redirecionamento, que não é seguido: levaria a chave a outro endereço."""
 
+    sem_cobranca = True  # a resposta foi o redirecionamento: nada foi gerado
+
 
 @dataclass(frozen=True)
 class Requisicao:
     url: str
     cabecalhos: Mapping[str, str]
-    corpo: bytes
+    corpo: bytes | None
     tempo_limite_s: float  # entre um pedaço e outro da resposta, não para a resposta inteira
+    metodo: str = "POST"
 
     def __repr__(self) -> str:  # nunca mostra cabeçalhos: um deles é a chave
-        return f"Requisicao({self.url!r}, {len(self.corpo)} bytes)"
+        return f"Requisicao({self.metodo} {self.url!r}, {len(self.corpo or b'')} bytes)"
 
 
 @dataclass
@@ -100,7 +103,10 @@ def abridor(*extras: urllib.request.BaseHandler) -> urllib.request.OpenerDirecto
 
 
 class TransporteUrllib:
-    """POST com `urllib`. Respeita HTTPS_PROXY e os certificados do sistema, como o resto da biblioteca."""
+    """GET, POST e PUT com `urllib`. Respeita HTTPS_PROXY e os certificados do sistema, como o resto da
+    biblioteca."""
+
+    METODOS = ("GET", "POST", "PUT")
 
     def __init__(self, *extras: urllib.request.BaseHandler):
         self._abridor = abridor(*extras)
@@ -108,8 +114,10 @@ class TransporteUrllib:
     def enviar(self, requisicao: Requisicao) -> RespostaHttp:
         if not requisicao.url.startswith("https://"):
             raise ValueError(f"só HTTPS: {requisicao.url!r}")
+        if requisicao.metodo not in self.METODOS:
+            raise ValueError(f"método não previsto: {requisicao.metodo!r}")
         pedido = urllib.request.Request(  # noqa: S310 (só https, conferido acima)
-            requisicao.url, data=requisicao.corpo, headers=dict(requisicao.cabecalhos), method="POST")
+            requisicao.url, data=requisicao.corpo, headers=dict(requisicao.cabecalhos), method=requisicao.metodo)
         try:
             resposta = self._abridor.open(pedido, timeout=requisicao.tempo_limite_s)  # noqa: S310
         except urllib.error.HTTPError as e:  # 4xx e 5xx: o corpo traz o motivo

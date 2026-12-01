@@ -3,7 +3,7 @@
 As respostas de teste em `tests/respostas/` foram montadas a partir da documentação. Este contrato confere que
 a API ainda responde no formato que elas supõem: contagem, streaming, saída estruturada, uso e custo. Roda só
 à mão (workflow `contrato`), com a chave no ambiente. Os tetos são fixos e pequenos (US$ 0,01), e a chamada
-custa menos de US$ 0,001.
+custa menos de US$ 0,001. O livro de custo do contrato fica numa pasta temporária, não no repositório de estado.
 """
 from __future__ import annotations
 
@@ -11,12 +11,14 @@ import os
 import sys
 import tempfile
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
 from . import chamada, roteamento
 from .anthropic import ClienteAnthropic, ErroFornecedor
 from .custo import Livro, Tetos
+from .estado import ArmazemPasta
 from .transporte import Transporte
 
 TETO_USD = Decimal("0.01")
@@ -36,17 +38,27 @@ def anthropic(ambiente: Mapping[str, str] | None = None, transporte: Transporte 
         tokens_entrada=100, max_saida=1024, esforco="low", schema=SCHEMA,
         conteudo=chamada.Prompt("Responda só com o JSON pedido.", 'Responda exatamente {"ok": true}.'))
     with tempfile.TemporaryDirectory() as pasta:
-        livro = Livro(Path(pasta) / "custo.jsonl")
+        livro = Livro(ArmazemPasta(Path(pasta)))
+        inicio = datetime.now(UTC)
         try:
-            r = chamada.chamar(pedido, rota, cliente, livro, Tetos(TETO_USD, TETO_USD))
+            r = chamada.chamar(pedido, rota, cliente, livro, Tetos(TETO_USD, TETO_USD, TETO_USD))
         except Exception as e:  # qualquer falha reprova o contrato, com o tipo e o motivo
             falha: Exception | None = e
         else:
             falha = None
-        for registro in livro.registros():
-            print(f"{registro.modelo} tentativa {registro.tentativa}: {registro.resultado}; "
-                  f"entrada {registro.entrada}, saída {registro.saida}, cache {registro.cache_leitura}; "
-                  f"US$ {registro.custo_usd}; {registro.duracao_s} s {registro.detalhe}".rstrip())
+        fim = datetime.now(UTC)
+        for instante in [inicio] if (inicio.year, inicio.month) == (fim.year, fim.month) else [inicio, fim]:
+            mes = livro.mes(instante)
+            for reserva in mes.reservas.values():
+                liq = mes.liquidacoes.get(reserva.id)
+                if liq is None:
+                    linha = (f"{reserva.modelo} tentativa {reserva.tentativa}: reserva aberta, "
+                             f"máximo US$ {reserva.maximo_usd}")
+                else:
+                    linha = (f"{reserva.modelo} tentativa {reserva.tentativa}: {liq.resultado}; entrada {liq.entrada}, "
+                             f"saída {liq.saida}, cache {liq.cache_leitura}+{liq.cache_escrita}; US$ {liq.custo_usd} "
+                             f"(máximo {reserva.maximo_usd}); {liq.duracao_s} s {liq.detalhe}")
+                print(linha.rstrip())
     if falha is not None:
         print(f"contrato anthropic: FALHOU: {type(falha).__name__}: {falha}", file=sys.stderr)
         return 1
