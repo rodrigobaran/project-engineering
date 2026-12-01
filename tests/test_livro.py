@@ -378,6 +378,36 @@ class TestViradas(unittest.TestCase):
         with self.assertRaisesRegex(PrecisaResponsavel, "começou em 2026-01-20"):
             reservar(self.livro, maximo="4", em=datetime(2027, 3, 10, tzinfo=UTC))
 
+    def test_liquidar_reserva_trazida_corrige_o_gasto_da_tarefa(self):
+        # Reserva de 3 em novembro, liquidada por 4 em dezembro (acima do máximo): a tarefa conta 4, não 3.
+        r = reservar(self.livro, maximo="3", em=self.NOV)
+        reservar(self.livro, tarefa="outra", maximo="0", em=self.DEZ)  # vira o mês com a reserva aberta
+        liquidar(self.livro, r, "4", em=self.DEZ, resultado="acima_do_maximo")
+        self.assertEqual(self.livro.gastos("t1", self.DEZ).tarefa, Decimal(4))
+        with self.assertRaisesRegex(TetoAtingido, "tarefa t1"):
+            reservar(self.livro, maximo="1.01", em=self.DEZ)
+        # E o contrário: liquidada por menos, o orçamento volta.
+        r2 = reservar(self.livro, tarefa="t2", maximo="3", em=self.DEZ)
+        reservar(self.livro, tarefa="outra2", maximo="0", em=self.JAN)
+        liquidar(self.livro, r2, "1", em=self.JAN)
+        self.assertEqual(self.livro.gastos("t2", self.JAN).tarefa, Decimal(1))
+
+    def test_historico_atravessa_duas_viradas_sem_contar_duas_vezes(self):
+        r = reservar(self.livro, maximo="3", em=self.NOV)
+        reservar(self.livro, tarefa="x", maximo="0", em=self.DEZ)
+        reservar(self.livro, tarefa="y", maximo="0", em=self.JAN)  # a reserva de novembro segue aberta
+        self.assertEqual(self.livro.gastos("t1", self.JAN).tarefa, Decimal(3))
+        liquidar(self.livro, r, "2", em=self.JAN)
+        self.assertEqual(self.livro.gastos("t1", self.JAN).tarefa, Decimal(2))
+        reservar(self.livro, tarefa="z", maximo="0", em=datetime(2027, 2, 2, tzinfo=UTC))
+        self.assertEqual(self.livro.gastos("t1", datetime(2027, 2, 3, tzinfo=UTC)).tarefa, Decimal(2))
+
+    def test_livro_vazio_nao_e_primeiro_uso(self):
+        liquidar(self.livro, reservar(self.livro, maximo="4"), "4")
+        self.armazem.arquivos[ARQUIVO] = "  \n"  # truncado
+        with self.assertRaisesRegex(ErroCusto, "existe e está vazio"):
+            reservar(self.livro, maximo="4")
+
     def test_reserva_fechada_a_mao_depois_da_virada_libera_a_tarefa(self):
         r = reservar(self.livro, tarefa="velha", maximo="1", em=datetime(2026, 10, 20, tzinfo=UTC))
         reservar(self.livro, tarefa="outra", maximo="1", em=datetime(2026, 11, 5, tzinfo=UTC))  # vira o mês

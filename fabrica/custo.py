@@ -225,7 +225,10 @@ class Pendente:
 
 @dataclass(frozen=True)
 class Historico:
-    """O que a abertura guarda de cada tarefa: o dia em que começou e o gasto dos meses anteriores."""
+    """O que a abertura guarda de cada tarefa: o dia em que começou e o gasto já fechado dos meses anteriores.
+
+    As reservas da tarefa que continuam abertas não entram aqui: vão em `abertas` e contam pelo que forem
+    liquidadas depois, no mês em que forem."""
 
     desde: date
     gasto_usd: Decimal
@@ -422,19 +425,35 @@ class Mes:
         return trazidas + do_mes
 
     def historico(self, tarefa: str) -> Historico | None:
-        """Início e gasto da tarefa até agora: o que a abertura trouxe mais as reservas do mês."""
+        """Início e gasto da tarefa até agora: o fechado dos meses anteriores, as reservas trazidas (pelo que
+        foram liquidadas, ou pelo máximo enquanto abertas) e as reservas do mês."""
         antes = self.abertura.historico(tarefa) if self.abertura else None
+        trazidas = [p for p in self.abertura.abertas if p.tarefa == tarefa] if self.abertura else []
         reservas = [r for r in self.reservas.values() if r.tarefa == tarefa]
-        if antes is None and not reservas:
+        if antes is None and not reservas and not trazidas:
             return None
-        desde = min([r.tarefa_desde for r in reservas] + ([antes.desde] if antes else []))
-        gasto = (antes.gasto_usd if antes else Decimal(0)) + sum((self.gasto(r.id) for r in reservas), Decimal(0))
+        datas = [r.tarefa_desde for r in reservas] + ([antes.desde] if antes else [])
+        desde = min(datas) if datas else _inicio(trazidas[0].mes)
+        gasto = (antes.gasto_usd if antes else Decimal(0))
+        gasto += sum((self.gasto(p.id) for p in trazidas), Decimal(0))
+        gasto += sum((self.gasto(r.id) for r in reservas), Decimal(0))
         return Historico(desde, gasto)
 
+    def fechado(self, tarefa: str) -> Historico | None:
+        """O histórico que a abertura do mês seguinte guarda: sem as reservas que continuam abertas, que vão
+        junto em `abertas`."""
+        historico = self.historico(tarefa)
+        if historico is None:
+            return None
+        aberto = sum((p.maximo_usd for p in self.pendentes() if p.tarefa == tarefa), Decimal(0))
+        return Historico(historico.desde, historico.gasto_usd - aberto)
+
     def tarefas(self) -> dict[str, Historico]:
+        """O histórico fechado de cada tarefa já vista, para a abertura do mês seguinte."""
         nomes = {t for t, _ in self.abertura.tarefas} if self.abertura else set()
+        nomes |= {p.tarefa for p in self.abertura.abertas} if self.abertura else set()
         nomes |= {r.tarefa for r in self.reservas.values()}
-        return {t: self.historico(t) for t in sorted(nomes)}
+        return {t: self.fechado(t) for t in sorted(nomes)}
 
 
 @dataclass(frozen=True)
@@ -526,6 +545,9 @@ class Livro:
     def _preparar(self, texto: str | None, versao: str | None, folha: Mes, em: datetime) -> bool:
         """Garante que o livro existe e está no mês de `em`. Devolve True quando gravou e é preciso reler."""
         mes = mes_de(em)
+        if folha.abertura is None and texto is not None:
+            raise ErroCusto(f"{ARQUIVO} existe e está vazio: o livro foi truncado? Sem ele não há como saber o "
+                            "gasto. Confira à mão; nenhuma chamada foi feita")
         if folha.abertura is None:
             abertura = Abertura(self._novo_id(), _utc(em), mes, (), ())
             self.armazem.gravar(ARQUIVO, _linha("abertura", abertura) + "\n", versao, f"custo: abertura de {mes}")

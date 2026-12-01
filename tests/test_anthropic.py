@@ -185,6 +185,16 @@ class TestStreaming(unittest.TestCase):
         c, _ = cliente(RespostaHttp(200, {}, iter(sse.split("\n"))))
         self.assertIsNone(c.chamar(HAIKU, pedido(), 64).uso)
 
+    def test_contagem_de_cache_invalida_volta_sem_uso(self):
+        for valor in ("null", '"10"', "true", "-5"):
+            sse = ('event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":40,'
+                   '"cache_creation_input_tokens":' + valor + ',"output_tokens":1}}}\n\n'
+                   'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},'
+                   '"usage":{"output_tokens":6}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n')
+            c, _ = cliente(RespostaHttp(200, {}, iter(sse.split("\n"))))
+            with self.subTest(valor):
+                self.assertIsNone(c.chamar(HAIKU, pedido(), 64).uso)
+
     def test_resposta_sem_uso_volta_sem_uso(self):
         # Fim normal (end_turn e message_stop), mas sem `usage`: o custo é desconhecido, e não zero.
         sse = ('event: message_start\ndata: {"type":"message_start","message":{}}\n\n'

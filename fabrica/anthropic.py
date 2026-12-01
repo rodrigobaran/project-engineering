@@ -41,6 +41,7 @@ LIMITE_DE_GASTO = "enforced_spend_limit_reached"
 # enviado, e a validação local em `chamada.py` continua conferindo.
 _FORA_DA_API = {"minLength", "minItems", "pattern"}
 _RECUSA_ANTES_DE_GERAR = frozenset({400, 401, 403, 404, 413, 429})
+_CONTAGENS = frozenset({"input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"})
 
 
 class ErroFornecedor(Exception):
@@ -213,11 +214,15 @@ class ClienteAnthropic:
         detalhes_parada: dict = {}
         terminou = False
         uso_final = False
+        uso_invalido = False
 
         def somar(bruto: Mapping[str, Any] | None) -> None:
+            nonlocal uso_invalido
             for chave, valor in (bruto or {}).items():  # contagens acumuladas: vale a maior vista
                 if isinstance(valor, int) and not isinstance(valor, bool) and valor >= 0:
                     uso[chave] = max(uso.get(chave, 0), valor)
+                elif chave in _CONTAGENS:  # null, texto, booleano ou negativo: o uso não é confiável
+                    uso_invalido = True
 
         try:
             for nome, dados in _eventos(resposta.linhas):
@@ -258,7 +263,7 @@ class ClienteAnthropic:
 
         # O uso do `message_start` é o do começo; o total vem no `message_delta`. Sem ele, o custo é incerto.
         parcial = _uso(uso)
-        consumo = parcial if uso_final else None
+        consumo = parcial if uso_final and not uso_invalido else None
         if not terminou:  # incerto: o uso parcial vai só para o registro
             raise ErroTransitorio("o stream acabou sem message_stop", uso=parcial)
         if parada == "refusal":
