@@ -103,6 +103,12 @@ class TestAutoria(unittest.TestCase):
         escondido = f"feat: x\n\nCo-authored-by: <{PESSOA}>\n Claude <noreply@anthropic.com>\n"
         self.assertEqual(len(self.v(commit(mensagem=escondido))), 1)
 
+    def test_rodape_em_bloco_de_codigo_e_exemplo(self):
+        msg = "docs: rodapés proibidos\n\n```\nGenerated with Codex\n```\n"
+        self.assertEqual(self.v(commit(mensagem=msg)), [])
+        aberto = "feat: x\n\n```\nGenerated with Codex\n"  # bloco sem fim não esconde nada
+        self.assertEqual(len(self.v(commit(mensagem=aberto))), 1)
+
     def test_rodape_citado_e_exemplo_nao_marca(self):
         self.assertEqual(self.v(commit(mensagem="docs: rodapés proibidos\n\n> Generated with Codex\n")), [])
         self.assertEqual(len(self.v(commit(mensagem="feat: x\n\n- Generated with Codex\n"))), 1)

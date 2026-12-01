@@ -50,6 +50,15 @@ _CAMPOS = ("%H", "%an", "%ae", "%cn", "%ce", "%B", "%(trailers:only,unfold)")
 _DOBRA = re.compile(r"\r?\n[ \t]+")
 
 
+_BLOCO = re.compile(r"^[ \t]*(```|~~~).*?^[ \t]*\1[ \t]*$", re.MULTILINE | re.DOTALL)
+
+
+def _sem_blocos(texto: str) -> str:
+    """A mensagem sem os blocos de código cercados: um rodapé ali dentro é exemplo, não marca. Os trailers
+    continuam conferidos na mensagem inteira."""
+    return _BLOCO.sub("", texto)
+
+
 def _desdobrar(texto: str) -> str:
     """Junta a linha de continuação (que começa com espaço) à anterior, como o git faz com trailer dobrado."""
     return _DOBRA.sub(" ", texto)
@@ -135,7 +144,7 @@ def conferir(commits: list[Commit], pessoas: list[str]) -> list[Violacao]:
                     vistos.add(motivo)
                     violacoes.append(Violacao(curto, motivo))
         for marca in MARCAS:
-            achado = marca.search(c.mensagem) or marca.search(c.cru)
+            achado = marca.search(_sem_blocos(c.mensagem)) or marca.search(_sem_blocos(c.cru))
             if achado:
                 violacoes.append(Violacao(curto, f"marca de agente na mensagem: {achado.group(0).strip()!r}"))
     return violacoes
