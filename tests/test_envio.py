@@ -208,6 +208,16 @@ class TestEnvio(unittest.TestCase):
         self.commit("planilha")
         self.assertEqual([a.onde for a in self.conferir()], ["planilha.txt"])
 
+    def test_texto_em_cp1252_nao_esconde_termo_acentuado(self):
+        lista = termos.carregar("Joãozinho")
+        for codificacao in ("utf-8", "cp1252", "iso-8859-1"):
+            with self.subTest(codificacao):
+                self.assertTrue(termos.procurar("x", envio._texto("o Joãozinho pediu".encode(codificacao)), lista))
+        self.escrever("antigo.txt", "pedido do Joãozinho\n".encode("cp1252"))
+        self.commit("antigo")
+        envios = [("refs/heads/trabalho", self.sha("HEAD"), "refs/heads/trabalho", "0" * 40)]
+        self.assertEqual([a.onde for a in envio.conferir(self.raiz, envios, lista)], ["antigo.txt"])
+
     def test_entrada_do_gancho_e_utf8_mesmo_com_pagina_ansi(self):
         lista = Path(self.tmp.name) / "acento.txt"
         lista.write_text("Joãozinho\n", encoding="utf-8")  # em cp1252, o "ã" chegaria como "Ã£"

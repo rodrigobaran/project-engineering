@@ -160,8 +160,11 @@ def _uma_vez(achados: list[Achado]) -> list[Achado]:
 
 def _texto(dados: bytes) -> str:
     """Todo conteúdo é lido como texto, binário inclusive: um NUL no começo não esconde um termo depois dele.
-    Com NUL, o conteúdo também é lido como UTF-16 (LE e BE), onde cada letra vem com um NUL ao lado."""
-    texto = dados.replace(b"\0", b"\n").decode("utf-8", errors="replace")
+    Também é lido como cp1252 (que cobre o ISO-8859-1 das letras acentuadas): um arquivo do Windows, ou um commit
+    com `encoding ISO-8859-1`, tem o "ã" num byte só, que em UTF-8 viraria "�". Com NUL, o conteúdo também é
+    lido como UTF-16 (LE e BE), onde cada letra vem com um NUL ao lado."""
+    sem_nul = dados.replace(b"\0", b"\n")
+    texto = sem_nul.decode("utf-8", errors="replace") + "\n" + sem_nul.decode("cp1252", errors="replace")
     if b"\0" in dados:
         for codificacao in ("utf-16-le", "utf-16-be"):
             for inicio in (0, 1):  # o texto pode começar num byte ímpar
