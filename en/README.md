@@ -1,4 +1,4 @@
-<!-- mirror of README.md sha256:8fbf2c568c4f85d4f2a8e998652d80c16055f622f86b69237c675d19afe6a2cd; edit the Portuguese source first -->
+<!-- mirror of README.md sha256:070f5f032797acbaf2150e10202d054a48111984ce61a19dfa0664b75969303b; edit the Portuguese source first -->
 # project-engineering: the factory
 
 [![ci](https://github.com/rodrigobaran/project-engineering/actions/workflows/ci.yml/badge.svg)](https://github.com/rodrigobaran/project-engineering/actions/workflows/ci.yml)
@@ -39,7 +39,7 @@ python -m fabrica conferir <project>        # fails if .fabrica/ was edited by h
 python -m fabrica classe <project> --base origin/main --declarada B
 python -m fabrica autoria . --intervalo origin/main..HEAD --pessoa <e-mail>
 python -m fabrica termos . --intervalo origin/main..HEAD   # list in $TERMOS_PROIBIDOS
-python -m fabrica pre-push --base origin/main   # the same, over what is about to be pushed; list outside the repo
+python -m fabrica pre-push --atual   # the same, over the whole current branch; list outside the repo
 python -m fabrica espelho conferir .        # fails if any translation in en/ fell behind
 python -m fabrica espelho carimbar . <file.md>   # records the hash after updating the translation
 python -m fabrica dossie conferir <dossier.json> --portao   # discovery rules and gate

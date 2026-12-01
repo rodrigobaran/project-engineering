@@ -1,4 +1,4 @@
-<!-- mirror of AGENTS.md sha256:14f5452c16739e3425966d549cdfe421d1f1e792c7d2229cff7224f73e396c41; edit the Portuguese source first -->
+<!-- mirror of AGENTS.md sha256:bead59e2ed2abf039fccf76d47731df5a70d53cacee59a2f394bea9ae6fdaad5; edit the Portuguese source first -->
 # Instructions for agents: the factory
 
 This repository is the gate for all the others: every change here is class A and needs Rodrigo's ok.
@@ -19,7 +19,7 @@ This repository is the gate for all the others: every change here is class A and
   sync. Say in the PR which projects it affects.
 - Decisions go in `docs/decisoes/`.
 - Before every push, the forbidden terms: with the hook on (`git config core.hooksPath ganchos`), `git push`
-  checks on its own; without it (cloud agent), run `python -m fabrica pre-push --base origin/main` and push only the current
+  checks on its own; without it (cloud agent), run `python -m fabrica pre-push --atual` and push only the current
   branch (`git push origin HEAD`), never a tag or another ref; do not push if it fails. The list comes from `FABRICA_TERMOS_ARQUIVO` or `TERMOS_PROIBIDOS` in the environment,
   never from a file in the repository. Never write a term from the list in a file, commit, branch or PR.
 

@@ -22,9 +22,10 @@ número do termo, porque um agente pode copiar a saída para um log.
 Uso:
 - como gancho do git (`ganchos/pre-push`, com `git config core.hooksPath ganchos`): o git passa as refs pela
   entrada padrão, uma por linha: `<ref local> <sha local> <ref remota> <sha remoto>`;
-- à mão, ou por um agente de nuvem sem gancho: `python -m fabrica pre-push --base origin/main` confere
-  `origin/main..HEAD` e o nome da branch atual. Isso cobre `git push origin HEAD` e nada mais: tag, outra
-  ref, outro nome de destino e `--mirror` só o gancho confere.
+- à mão, ou por um agente de nuvem sem gancho: `python -m fabrica pre-push --atual` confere a história
+  inteira da branch atual e o nome dela, sem confiar em nenhuma ref remota guardada na máquina (ela pode ser
+  velha ou de outro servidor). Isso cobre `git push origin HEAD` e nada mais: tag, outra ref, outro nome de
+  destino e `--mirror` só o gancho confere.
 """
 from __future__ import annotations
 
@@ -99,12 +100,15 @@ class _Leitor:
             raise git.ErroGit(f"git cat-file: objeto {sha} não encontrado")
         tamanho = int(cabecalho[2])
         dados = self._p.stdout.read(tamanho)
-        self._p.stdout.read(1)  # a quebra de linha depois do conteúdo
+        fim = self._p.stdout.read(1)  # a quebra de linha depois do conteúdo
+        if len(dados) != tamanho or fim != b"\n":  # o git morreu no meio: só um pedaço seria conferido
+            raise git.ErroGit(f"git cat-file: leitura de {sha} cortada")
         return cabecalho[1].decode("ascii"), dados
 
     def fechar(self) -> None:
         self._p.stdin.close()
-        self._p.wait()
+        if self._p.wait() != 0:
+            raise git.ErroGit(f"git cat-file terminou com {self._p.returncode}")
 
 
 def _arquivos_do_commit(raiz: Path, commit: str) -> list[tuple[str, str | None]]:
@@ -188,8 +192,11 @@ def conferir(raiz: Path, envios: list[tuple[str, str, str, str]], lista: list[st
                 vistos.add(blob)
                 _, conteudo = leitor.ler(blob)
                 achados += termos.procurar(caminho, _texto(conteudo), lista)
-    finally:
-        leitor.fechar()
+    except BaseException:
+        leitor._p.kill()
+        leitor._p.wait()
+        raise
+    leitor.fechar()
     return achados
 
 
@@ -205,12 +212,9 @@ def envios_da_entrada(texto: str) -> list[tuple[str, str, str, str]]:
     return envios
 
 
-def envios_da_base(raiz: Path, base: str) -> list[tuple[str, str, str, str]]:
-    """O que `git push <remoto> HEAD` da branch atual leva, contando a partir de `base` (por exemplo,
-    origin/main). Não cobre tag, outra ref, outro nome de destino nem `--mirror`: para isso, só o gancho."""
-    if base.startswith("-"):
-        raise git.ErroGit(f"ref base inválida: {base!r}")
+def envios_da_branch_atual(raiz: Path) -> list[tuple[str, str, str, str]]:
+    """O que `git push <remoto> HEAD` leva, tratado como ref nova: a história inteira de HEAD e o nome da
+    branch. Não cobre tag, outra ref, outro nome de destino nem `--mirror`: para isso, só o gancho."""
     topo = git.rodar(raiz, "rev-parse", "HEAD").strip()
-    raiz_base = git.rodar(raiz, "rev-parse", "--verify", f"{base}^{{commit}}").strip()
     ramo = git.rodar(raiz, "rev-parse", "--abbrev-ref", "HEAD").strip()
-    return [(f"refs/heads/{ramo}", topo, f"refs/heads/{ramo}", raiz_base)]
+    return [(f"refs/heads/{ramo}", topo, f"refs/heads/{ramo}", _ZERO)]

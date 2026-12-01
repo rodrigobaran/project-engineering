@@ -1,4 +1,5 @@
 """Termos proibidos antes do push (fila PR 22): o que vai subir, conferido na máquina."""
+import io
 import os
 import shutil
 import subprocess
@@ -10,7 +11,7 @@ from io import StringIO
 from pathlib import Path
 from unittest import mock
 
-from fabrica import envio, termos
+from fabrica import envio, git, termos
 from fabrica.__main__ import main
 
 TERMO = "Padaria Exemplo"
@@ -168,7 +169,7 @@ class TestEnvio(unittest.TestCase):
     def test_linha_de_comando_barra_e_nao_mostra_o_termo(self):
         self.escrever(f"{TERMO}/plano.md", f"{TERMO}\n")
         self.commit(f"plano da {TERMO}")
-        codigo, saida = self.rodar("--base", "origin/main", "--lista", str(self.lista_arquivo))
+        codigo, saida = self.rodar("--atual", "--lista", str(self.lista_arquivo))
         self.assertEqual(codigo, 1)
         self.assertIn("[termo 1]", saida)
         self.assertNotIn("padaria", saida.casefold())
@@ -176,14 +177,35 @@ class TestEnvio(unittest.TestCase):
     def test_linha_de_comando_limpa_passa(self):
         self.escrever("a.md", "limpo\n")
         self.commit("feat: a")
-        codigo, saida = self.rodar("--base", "origin/main", "--lista", str(self.lista_arquivo))
+        codigo, saida = self.rodar("--atual", "--lista", str(self.lista_arquivo))
         self.assertEqual((codigo, "termos proibidos OK" in saida), (0, True))
+
+    def test_modo_manual_nao_confia_em_ref_remota_velha(self):
+        # origin/main aponta para um commit com termo (a ref ficou do servidor antigo): o modo manual confere
+        # a história inteira, e o commit é achado.
+        self.escrever("antigo.md", f"{TERMO}\n")
+        self.commit("antigo")
+        self.git("update-ref", "refs/remotes/origin/main", self.sha("HEAD"))
+        self.escrever("b.md", "limpo\n")
+        self.commit("feat: b")
+        codigo, _ = self.rodar("--atual", "--lista", str(self.lista_arquivo))
+        self.assertEqual(codigo, 1)
+
+    def test_leitura_cortada_do_git_e_erro(self):
+        leitor = envio._Leitor(self.raiz)
+        try:
+            leitor._p.stdout = io.BytesIO(b"abc blob 10\n12345")  # o processo morreu no meio do objeto
+            with self.assertRaisesRegex(git.ErroGit, "cortada"):
+                leitor.ler("abc")
+        finally:
+            leitor._p.kill()
+            leitor._p.wait()
 
     def test_linha_de_comando_sem_lista_e_2(self):
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop(termos.VARIAVEL, None)
             os.environ.pop(envio.VARIAVEL_ARQUIVO, None)
-            codigo, _ = self.rodar("--base", "origin/main")
+            codigo, _ = self.rodar("--atual")
         self.assertEqual(codigo, 2)
 
     # --- o gancho de verdade ----------------------------------------------------------------------

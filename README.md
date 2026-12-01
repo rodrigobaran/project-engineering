@@ -38,7 +38,7 @@ python -m fabrica conferir <projeto>        # falha se .fabrica/ foi editada à 
 python -m fabrica classe <projeto> --base origin/main --declarada B
 python -m fabrica autoria . --intervalo origin/main..HEAD --pessoa <e-mail>
 python -m fabrica termos . --intervalo origin/main..HEAD   # lista em $TERMOS_PROIBIDOS
-python -m fabrica pre-push --base origin/main   # o mesmo, sobre o que vai subir; lista fora do repositório
+python -m fabrica pre-push --atual   # o mesmo, sobre a branch atual inteira; lista fora do repositório
 python -m fabrica espelho conferir .        # falha se alguma tradução em en/ ficou para trás
 python -m fabrica espelho carimbar . <arquivo.md>   # grava o hash depois de atualizar a tradução
 python -m fabrica dossie conferir <dossie.json> --portao   # regras e portão da descoberta

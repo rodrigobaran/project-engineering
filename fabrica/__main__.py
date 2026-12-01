@@ -6,7 +6,7 @@
     python -m fabrica classe <projeto> --arquivos src/a.py docs/x.md [--declarada B]
     python -m fabrica autoria <repo> --intervalo BASE..HEAD --pessoa email [--pessoa email ...]
     python -m fabrica termos <repo> [--intervalo BASE..HEAD] [--evento $GITHUB_EVENT_PATH] [--texto-env NOME]
-    python -m fabrica pre-push [--base origin/main] [--lista ARQUIVO]   # também como gancho do git
+    python -m fabrica pre-push [--atual] [--lista ARQUIVO]   # também como gancho do git
     python -m fabrica espelho conferir <repo>
     python -m fabrica espelho carimbar <repo> <arquivo.md> [...]
     python -m fabrica dossie conferir <dossie.json> [--portao]
@@ -93,7 +93,7 @@ def _pre_push(a: argparse.Namespace) -> int:
     raiz = Path(git.rodar(Path("."), "rev-parse", "--show-toplevel").strip())
     lista = envio.carregar_lista(raiz, a.lista)
     try:
-        envios = envio.envios_da_base(raiz, a.base) if a.base else envio.envios_da_entrada(sys.stdin.read())
+        envios = envio.envios_da_branch_atual(raiz) if a.atual else envio.envios_da_entrada(sys.stdin.read())
         achados = envio.conferir(raiz, envios, lista)
     except Exception as e:  # a mensagem pode citar a branch: passa pela lista antes de sair
         raise termos.ErroTermos(termos.ocultar_mensagem(_mostravel(f"{type(e).__name__}: {e}"), lista)) from None
@@ -256,7 +256,8 @@ def main(argv: list[str] | None = None) -> int:
     pp = sub.add_parser("pre-push", help="confere os termos proibidos no que vai subir, antes do push")
     pp.add_argument("remoto", nargs="?", help="nome do remoto (o git passa ao gancho; não é usado)")
     pp.add_argument("url", nargs="?", help="endereço do remoto (o git passa ao gancho; não é usado)")
-    pp.add_argument("--base", help="sem gancho: confere BASE..HEAD e o nome da branch atual")
+    pp.add_argument("--atual", action="store_true",
+                    help="sem gancho: confere a história inteira da branch atual e o nome dela")
     pp.add_argument("--lista", help=f"arquivo da lista, fora do repositório (ou ${envio.VARIAVEL_ARQUIVO})")
 
     es = sub.add_parser("espelho", help="confere ou carimba as traduções em en/")
