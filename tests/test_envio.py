@@ -208,6 +208,16 @@ class TestEnvio(unittest.TestCase):
         self.commit("planilha")
         self.assertEqual([a.onde for a in self.conferir()], ["planilha.txt"])
 
+    def test_entrada_do_gancho_e_utf8_mesmo_com_pagina_ansi(self):
+        lista = Path(self.tmp.name) / "acento.txt"
+        lista.write_text("Joãozinho\n", encoding="utf-8")  # em cp1252, o "ã" chegaria como "Ã£"
+        ref = "refs/heads/joãozinho"
+        linha = f"{ref} {self.sha('HEAD')} {ref} {'0' * 40}\n".encode()
+        entrada = io.TextIOWrapper(io.BytesIO(linha), encoding="cp1252")
+        with mock.patch.object(sys, "stdin", entrada):
+            codigo, _ = self.rodar("--lista", str(lista))
+        self.assertEqual(codigo, 1)
+
     def test_leitura_cortada_do_git_e_erro(self):
         leitor = envio._Leitor(self.raiz)
         try:

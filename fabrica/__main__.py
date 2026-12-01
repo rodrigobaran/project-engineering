@@ -89,11 +89,20 @@ def _termos(a: argparse.Namespace) -> int:
     return 0
 
 
+def _entrada_utf8() -> str:
+    """A entrada do gancho em UTF-8, como o git escreve: no Windows, o modo texto usaria a página ANSI (cp1252), e
+    uma ref com acento chegaria trocada, escapando da lista."""
+    fluxo = getattr(sys.stdin, "buffer", None)
+    if fluxo is None:
+        return sys.stdin.read()
+    return fluxo.read().decode("utf-8", "surrogateescape")
+
+
 def _pre_push(a: argparse.Namespace) -> int:
     raiz = Path(git.rodar(Path("."), "rev-parse", "--show-toplevel").strip())
     lista = envio.carregar_lista(raiz, a.lista)
     try:
-        envios = envio.envios_da_branch_atual(raiz) if a.atual else envio.envios_da_entrada(sys.stdin.read())
+        envios = envio.envios_da_branch_atual(raiz) if a.atual else envio.envios_da_entrada(_entrada_utf8())
         achados = envio.conferir(raiz, envios, lista)
     except Exception as e:  # a mensagem pode citar a branch: passa pela lista antes de sair
         raise termos.ErroTermos(termos.ocultar_mensagem(_mostravel(f"{type(e).__name__}: {e}"), lista)) from None
