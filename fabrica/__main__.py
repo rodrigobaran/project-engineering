@@ -54,6 +54,10 @@ def _classe(a: argparse.Namespace) -> int:
 
 def _autoria(a: argparse.Namespace) -> int:
     commits = autoria.ler_commits(a.repo, a.intervalo)
+    if not commits:
+        print(f"N11: o intervalo {_mostravel(a.intervalo)} não tem nenhum commit; nada foi conferido. "
+              "Confira a base do intervalo.")
+        return 1
     violacoes = autoria.conferir(commits, a.pessoa)
     for v in violacoes:
         print(f"[N11] {v.sha}: {_mostravel(v.motivo)}")
