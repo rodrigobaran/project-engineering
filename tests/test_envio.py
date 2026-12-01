@@ -191,6 +191,23 @@ class TestEnvio(unittest.TestCase):
         codigo, _ = self.rodar("--atual", "--lista", str(self.lista_arquivo))
         self.assertEqual(codigo, 1)
 
+    def test_modo_manual_confere_as_tags_da_branch(self):
+        # Com push.followTags, `git push origin HEAD` leva as tags anotadas da história junto.
+        self.escrever("b.md", "limpo\n")
+        self.commit("feat: b")
+        self.git("tag", "-a", "v1", "-m", f"versão da {TERMO}")
+        codigo, saida = self.rodar("--atual", "--lista", str(self.lista_arquivo))
+        self.assertEqual(codigo, 1)
+        self.assertIn("tag", saida)
+
+    def test_utf16_nao_esconde_o_termo(self):
+        for codificacao in ("utf-16", "utf-16-le", "utf-16-be"):
+            with self.subTest(codificacao):
+                self.assertTrue(termos.procurar("x", envio._texto(f"a {TERMO} b".encode(codificacao)), self.lista))
+        self.escrever("planilha.txt", f"cliente: {TERMO}\n".encode("utf-16"))
+        self.commit("planilha")
+        self.assertEqual([a.onde for a in self.conferir()], ["planilha.txt"])
+
     def test_leitura_cortada_do_git_e_erro(self):
         leitor = envio._Leitor(self.raiz)
         try:

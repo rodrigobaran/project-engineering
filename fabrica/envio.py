@@ -148,9 +148,25 @@ def _conferir_arvore(raiz: Path, arvore: str, leitor: _Leitor, lista: list[str])
     return achados
 
 
+def _uma_vez(achados: list[Achado]) -> list[Achado]:
+    """Um achado por termo e lugar: as leituras em UTF-8 e UTF-16 do mesmo conteúdo acham o mesmo termo."""
+    vistos, unicos = set(), []
+    for a in achados:
+        if (a.onde, a.termo) not in vistos:
+            vistos.add((a.onde, a.termo))
+            unicos.append(a)
+    return unicos
+
+
 def _texto(dados: bytes) -> str:
-    """Todo conteúdo é lido como texto, binário inclusive: um NUL no começo não esconde um termo depois dele."""
-    return dados.replace(b"\0", b"\n").decode("utf-8", errors="replace")
+    """Todo conteúdo é lido como texto, binário inclusive: um NUL no começo não esconde um termo depois dele.
+    Com NUL, o conteúdo também é lido como UTF-16 (LE e BE), onde cada letra vem com um NUL ao lado."""
+    texto = dados.replace(b"\0", b"\n").decode("utf-8", errors="replace")
+    if b"\0" in dados:
+        for codificacao in ("utf-16-le", "utf-16-be"):
+            for inicio in (0, 1):  # o texto pode começar num byte ímpar
+                texto += "\n" + dados[inicio:].decode(codificacao, errors="replace")
+    return texto
 
 
 def conferir(raiz: Path, envios: list[tuple[str, str, str, str]], lista: list[str]) -> list[Achado]:
@@ -191,7 +207,7 @@ def conferir(raiz: Path, envios: list[tuple[str, str, str, str]], lista: list[st
                     continue
                 vistos.add(blob)
                 _, conteudo = leitor.ler(blob)
-                achados += termos.procurar(caminho, _texto(conteudo), lista)
+                achados += _uma_vez(termos.procurar(caminho, _texto(conteudo), lista))
     except BaseException:
         leitor._p.kill()
         leitor._p.wait()
@@ -213,8 +229,15 @@ def envios_da_entrada(texto: str) -> list[tuple[str, str, str, str]]:
 
 
 def envios_da_branch_atual(raiz: Path) -> list[tuple[str, str, str, str]]:
-    """O que `git push <remoto> HEAD` leva, tratado como ref nova: a história inteira de HEAD e o nome da
-    branch. Não cobre tag, outra ref, outro nome de destino nem `--mirror`: para isso, só o gancho."""
+    """O que `git push <remoto> HEAD` pode levar, tratado como ref nova: a história inteira de HEAD, o nome da
+    branch e toda tag que aponta para essa história (com `push.followTags`, o push leva as anotadas junto).
+    Não cobre outra ref, outro nome de destino nem `--mirror`: para isso, só o gancho."""
     topo = git.rodar(raiz, "rev-parse", "HEAD").strip()
     ramo = git.rodar(raiz, "rev-parse", "--abbrev-ref", "HEAD").strip()
-    return [(f"refs/heads/{ramo}", topo, f"refs/heads/{ramo}", _ZERO)]
+    envios = [(f"refs/heads/{ramo}", topo, f"refs/heads/{ramo}", _ZERO)]
+    for linha in git.rodar(raiz, "for-each-ref", "--merged", topo, "--format=%(objectname) %(refname)",
+                           "refs/tags/").splitlines():
+        sha, _, ref = linha.partition(" ")
+        if sha and ref:
+            envios.append((ref, sha, ref, _ZERO))
+    return envios
