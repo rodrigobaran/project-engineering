@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import traceback
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -24,7 +25,15 @@ from .transporte import RedirecionamentoRecusado, Transporte
 TETO_USD = Decimal("0.01")
 # O que reprova o contrato (código 1): a API respondeu de um jeito que as respostas de teste não supõem.
 FALHAS_DO_CONTRATO = (ErroFornecedor, chamada.ErroTransitorio, chamada.Recusa, chamada.SaidaTruncada,
-                      chamada.PrecisaHumano, ErroCusto, TetoAtingido, RedirecionamentoRecusado)
+                      ErroCusto, TetoAtingido, RedirecionamentoRecusado)
+
+
+def _conferiu(falha: Exception) -> bool:
+    """A falha diz algo da API? `PrecisaHumano` (nenhum modelo chamado, por preço vencido ou falta de
+    cliente) e a rede que nem abriu não dizem."""
+    if not isinstance(falha, FALHAS_DO_CONTRATO):
+        return False
+    return not (isinstance(falha, chamada.ErroTransitorio) and str(falha).startswith("rede:"))
 SCHEMA = {"type": "object", "required": ["ok"], "properties": {"ok": {"type": "boolean"}}}
 
 
@@ -63,7 +72,9 @@ def anthropic(ambiente: Mapping[str, str] | None = None, transporte: Transporte 
                              f"(máximo {reserva.maximo_usd}); {liq.duracao_s} s {liq.detalhe}")
                 print(linha.rstrip())
     if falha is not None:
-        if not isinstance(falha, FALHAS_DO_CONTRATO):  # disco, livro, erro inesperado: nada foi conferido
+        if not _conferiu(falha):  # disco, rede, preço vencido, erro inesperado: a API não foi conferida
+            if not isinstance(falha, FALHAS_DO_CONTRATO + (chamada.PrecisaHumano, OSError)):
+                traceback.print_exception(falha, file=sys.stderr)
             print(f"contrato anthropic: não rodou: {type(falha).__name__}: {falha}", file=sys.stderr)
             return 2
         print(f"contrato anthropic: FALHOU: {type(falha).__name__}: {falha}", file=sys.stderr)

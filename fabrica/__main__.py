@@ -348,12 +348,23 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     except (projeto.ErroProjeto, sincronizar.ErroSincronizacao, classe.ErroClasse, git.ErroGit,
             termos.ErroTermos, espelho.ErroEspelho, dossie.ErroDossie, preco.ErroPreco, ValueError, OSError) as e:
-        print(f"erro: {_mostravel(str(e))}", file=sys.stderr)
+        _avisar(f"erro: {_mostravel(str(e))}")
         return 2
     except Exception as e:  # nunca 1: o 1 quer dizer que o check achou problema
-        traceback.print_exc(file=sys.stderr)
-        print(f"erro inesperado: {type(e).__name__}", file=sys.stderr)
+        _avisar(None)
+        _avisar(f"erro inesperado: {type(e).__name__}")
         return 2
+
+
+def _avisar(texto: str | None) -> None:
+    """Escreve no stderr; None escreve o traceback. Com o stderr fechado, não há onde: o código 2 basta."""
+    try:
+        if texto is None:
+            traceback.print_exc(file=sys.stderr)
+        else:
+            print(texto, file=sys.stderr)
+    except (ValueError, OSError):
+        pass
 
 
 if __name__ == "__main__":

@@ -109,7 +109,8 @@ class TestContrato(unittest.TestCase):
     def test_erro_de_disco_ou_inesperado_e_2_e_falha_da_api_e_1(self):
         from fabrica import chamada, contrato
         for erro, codigo in ((OSError("disco cheio"), 2), (RuntimeError("quebrou"), 2),
-                             (chamada.ErroTransitorio("529"), 1)):
+                             (chamada.ErroTransitorio("529"), 1), (chamada.ErroTransitorio("rede: caiu"), 2),
+                             (chamada.PrecisaHumano("triagem", ["preço vencido"]), 2)):
             with self.subTest(erro), mock.patch.object(chamada, "chamar", side_effect=erro), \
                     redirect_stderr(StringIO()), redirect_stdout(StringIO()):
                 self.assertEqual(contrato.anthropic({"ANTHROPIC_API_KEY": "k"}), codigo)
@@ -127,6 +128,12 @@ class TestSaidaFechada(unittest.TestCase):
         fechada.close()
         with mock.patch.object(sys, "stdout", fechada):
             self.assertEqual(main(["roteamento"]), 2)
+
+    def test_stderr_fechado_e_2(self):
+        fechado = StringIO()
+        fechado.close()
+        with mock.patch.object(sys, "stderr", fechado), redirect_stdout(StringIO()):
+            self.assertEqual(main(["conferir", "nao-existe"]), 2)
 
     def test_ajuda_com_saida_fechada_e_2(self):
         fechada = StringIO()
