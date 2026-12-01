@@ -67,20 +67,24 @@ def _autoria(a: argparse.Namespace) -> int:
 
 def _termos(a: argparse.Namespace) -> int:
     lista = termos.carregar(os.environ.get(termos.VARIAVEL))
-    achados = termos.conferir_arvore(a.repo, lista)
-    if a.intervalo:
-        achados += termos.conferir_commits(a.repo, a.intervalo, lista)
-    if a.evento:
-        achados += termos.conferir_evento(a.evento, lista)
-    achados += termos.conferir_variaveis(a.texto_env or [], lista)
+    try:
+        achados = termos.conferir_arvore(a.repo, lista)
+        if a.intervalo:
+            achados += termos.conferir_commits(a.repo, a.intervalo, lista)
+        if a.evento:
+            achados += termos.conferir_evento(a.evento, lista)
+        achados += termos.conferir_variaveis(a.texto_env or [], lista)
+    except Exception as e:  # o log é público: nenhuma mensagem de erro sai sem passar pela lista
+        raise termos.ErroTermos(termos.ocultar_mensagem(_mostravel(f"{type(e).__name__}: {e}"), lista)) from None
     for x in achados:
-        lugar = f"{_mostravel(x.onde)}:{x.linha}" if x.linha else f"nome do arquivo {_mostravel(x.onde)}"
+        onde = termos.ocultar(_mostravel(x.onde), lista)  # o caminho também pode ter o termo
+        lugar = f"{onde}:{x.linha}" if x.linha else f"nome do arquivo {onde}"
         print(f"[termo {x.termo}] {lugar}")
     if achados:
         print(f"Termos proibidos: {len(achados)} ocorrência(s). O termo não aparece aqui de propósito: "
               "o log é público. Consulte a lista pelo número.")
         return 1
-    print(f"Termos proibidos: OK ({len(lista)} termo(s) conferido(s))")
+    print("Termos proibidos: OK")  # sem o tamanho da lista: ele diria quantos clientes há
     return 0
 
 

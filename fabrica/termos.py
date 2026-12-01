@@ -5,7 +5,9 @@ A lista não pode morar aqui, porque publicá-la já seria o vazamento. Ela cheg
 são ignoradas.
 
 O log da CI de um repositório público é público. Por isso a saída mostra onde o termo apareceu e o
-número dele na lista, nunca o termo nem o trecho.
+número dele na lista, nunca o termo nem o trecho. O lugar também passa por `ocultar`: quando o termo está
+no caminho (no nome do arquivo ou numa pasta), a parte do caminho que o contém vira `[termo N]`, inclusive
+nos achados de dentro do arquivo.
 
 A comparação ignora maiúsculas e acentos: `Padaria São João` e `PADARIA SAO JOAO` são o mesmo termo.
 """
@@ -37,6 +39,43 @@ class Achado:
 def normalizar(texto: str) -> str:
     decomposto = unicodedata.normalize("NFKD", texto)
     return "".join(c for c in decomposto if not unicodedata.combining(c)).casefold()
+
+
+OCULTO = "[caminho com termo proibido]"
+MENSAGEM_OCULTA = "[mensagem omitida: ela contém um termo proibido]"
+
+
+def ocultar(onde: str, termos: list[str]) -> str:
+    """O lugar de um achado sem nenhum termo da lista, para ir ao log público.
+
+    Cada parte do caminho (entre barras) que contém um termo vira `[termo N]`. Se, depois disso, o que
+    sobrou do texto original ainda tiver um termo (um termo com barra, que atravessa as partes), o lugar
+    inteiro vira `OCULTO`. O que entra no lugar não depende do texto da lista, só dos números dos termos
+    achados, que a linha do achado já mostra. Um termo que por acaso coincida com um desses textos fixos
+    (`[termo 1]`, `OCULTO`) não é revelado: o texto sai igual qualquer que seja a lista.
+    """
+    partes = onde.split("/")
+    sobra = []
+    for i, parte in enumerate(partes):
+        numeros = [n for n, termo in enumerate(termos, start=1) if termo in normalizar(parte)]
+        if numeros:
+            partes[i] = "[" + ", ".join(f"termo {n}" for n in numeros) + "]"
+            sobra.append("\0")
+        else:
+            sobra.append(parte)
+    restante = normalizar("/".join(sobra))
+    if any(termo in restante for termo in termos):
+        return OCULTO
+    return "/".join(partes)
+
+
+def ocultar_mensagem(texto: str, termos: list[str]) -> str:
+    """Mensagem de erro para o log público: se tiver um termo, some inteira.
+
+    Erro do git (com nome de branch ou intervalo), de leitura de arquivo ou do evento pode citar texto do PR.
+    """
+    normal = normalizar(texto)
+    return MENSAGEM_OCULTA if any(termo in normal for termo in termos) else texto
 
 
 def carregar(texto: str | None) -> list[str]:

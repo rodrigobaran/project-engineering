@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from fabrica import autoria, git, termos
-from fabrica.__main__ import main
+from fabrica.__main__ import _mostravel, main
 from fabrica.autoria import Commit
 
 PESSOA = "123+pessoa@users.noreply.github.com"
@@ -89,6 +89,37 @@ class TestTermos(unittest.TestCase):
         with self.assertRaises(termos.ErroTermos):
             termos.carregar("ab\n")
 
+    def test_ocultar_o_lugar(self):
+        lista = termos.carregar("Sigiloso\nbeta\n")
+        casos = {
+            "docs/nada.md": "docs/nada.md",
+            "Sigiloso.txt": "[termo 1]",
+            "clientes/SIGILOSO/notas.md": "clientes/[termo 1]/notas.md",
+            "sigiloso/beta-sigilosa/x": "[termo 1]/[termo 2]/x",
+            "a/sigiloso-e-beta.md": "a/[termo 1, termo 2]",
+            "mensagem do commit abc1234": "mensagem do commit abc1234",
+        }
+        for onde, esperado in casos.items():
+            with self.subTest(onde):
+                self.assertEqual(termos.ocultar(onde, lista), esperado)
+
+    def test_o_caminho_e_conferido_depois_de_virar_texto_imprimivel(self):
+        """Byte inválido no nome vira o caractere de substituição; o termo é procurado nesse texto."""
+        lista = termos.carregar("a�b\n")
+        self.assertEqual(termos.ocultar(_mostravel("x/a\udcffb.md"), lista), "x/[termo 1]")
+
+    def test_mensagem_com_termo_some_inteira(self):
+        lista = termos.carregar("Sigiloso\n")
+        self.assertEqual(termos.ocultar_mensagem("git log falhou: unknown revision SIGILOSO", lista),
+                         termos.MENSAGEM_OCULTA)
+        self.assertEqual(termos.ocultar_mensagem("git log falhou: unknown revision x", lista),
+                         "git log falhou: unknown revision x")
+
+    def test_termo_com_barra_oculta_o_caminho_inteiro(self):
+        lista = termos.carregar("docs/cli\n")
+        self.assertEqual(termos.ocultar("docs/cliente.md", lista), termos.OCULTO)
+        self.assertEqual(termos.ocultar("src/app.py", lista), "src/app.py")
+
 
 def _git(raiz: Path, *args: str, email: str = PESSOA) -> None:
     env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
@@ -113,10 +144,32 @@ class TestRepositorioReal(unittest.TestCase):
         self.tmp.cleanup()
 
     def rodar(self, *args: str, env: dict | None = None) -> tuple[int, str]:
+        codigo, saida, _ = self.rodar_com_erro(*args, env=env)
+        return codigo, saida
+
+    def rodar_com_erro(self, *args: str, env: dict | None = None) -> tuple[int, str, str]:
         with mock.patch.dict(os.environ, env or {}), redirect_stdout(StringIO()) as saida, \
-                redirect_stderr(StringIO()):
+                redirect_stderr(StringIO()) as erro:
             codigo = main(list(args))
-        return codigo, saida.getvalue()
+        return codigo, saida.getvalue(), erro.getvalue()
+
+    def test_erro_do_git_com_o_termo_nao_vai_para_o_log(self):
+        codigo, saida, erro = self.rodar_com_erro("termos", str(self.raiz), "--intervalo", "sigiloso..HEAD",
+                                                  env={"TERMOS_PROIBIDOS": "sigiloso\n"})
+        self.assertEqual(codigo, 2)
+        self.assertIn(termos.MENSAGEM_OCULTA, erro)
+        self.assertNotIn("sigiloso", (saida + erro).casefold())
+
+    def test_erro_sem_termo_continua_legivel(self):
+        codigo, _, erro = self.rodar_com_erro("termos", str(self.raiz), "--intervalo", "naoexiste..HEAD",
+                                              env={"TERMOS_PROIBIDOS": "sigiloso\n"})
+        self.assertEqual(codigo, 2)
+        self.assertIn("naoexiste", erro)
+
+    def test_ok_nao_diz_quantos_termos_ha(self):
+        codigo, saida = self.rodar("termos", str(self.raiz), env={"TERMOS_PROIBIDOS": "alfa\nbeta\ngama\n"})
+        self.assertEqual(codigo, 0)
+        self.assertNotIn("3", saida)
 
     def test_autoria_pega_commit_de_agente(self):
         (self.raiz / "a.txt").write_text("a\n", encoding="utf-8")
@@ -158,8 +211,20 @@ class TestRepositorioReal(unittest.TestCase):
         self.assertNotIn("nome do arquivo", saida)  # hífen não casa com espaço: o termo é literal
         codigo, saida = self.rodar("termos", str(self.raiz), "--intervalo", f"{self.base}..HEAD",
                                    env={"TERMOS_PROIBIDOS": "sigiloso\n"})
-        self.assertIn("nome do arquivo sigiloso-ltda.txt", saida)
+        self.assertIn("[termo 1] nome do arquivo [termo 1]", saida)
         self.assertIn("mensagem do commit", saida)
+        self.assertNotIn("sigiloso", saida.casefold())  # antes, o nome do arquivo ia inteiro para o log
+
+    def test_termo_na_pasta_nao_vaza_pelos_achados_de_dentro(self):
+        pasta = self.raiz / "clientes" / "Sigiloso"
+        pasta.mkdir(parents=True)
+        (pasta / "notas.md").write_text("linha 1\nreunião com a sigiloso\n", encoding="utf-8")
+        _git(self.raiz, "add", "-A")
+        _git(self.raiz, "commit", "-q", "-m", "docs: notas")
+        codigo, saida = self.rodar("termos", str(self.raiz), env={"TERMOS_PROIBIDOS": "sigiloso\n"})
+        self.assertEqual(codigo, 1)
+        self.assertIn("[termo 1] clientes/[termo 1]/notas.md:2", saida)
+        self.assertNotIn("sigiloso", saida.casefold())
 
     def test_termo_no_titulo_ou_corpo_do_pr_pelo_evento(self):
         evento = self.raiz.parent / f"{self.raiz.name}-evento.json"
