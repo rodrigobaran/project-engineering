@@ -309,7 +309,10 @@ def main(argv: list[str] | None = None) -> int:
                 fluxo.reconfigure(errors="replace")
     except (ValueError, OSError):  # saída fechada: não há onde escrever o erro
         return 2
-    a = ap.parse_args(argv)  # argumento inválido: o argparse sai com 2
+    try:
+        a = ap.parse_args(argv)  # argumento inválido: o argparse sai com 2 (SystemExit passa direto)
+    except (ValueError, OSError):  # --help com a saída fechada
+        return 2
     try:
         if a.comando == "sincronizar":
             escritos = sincronizar.sincronizar(a.projeto)

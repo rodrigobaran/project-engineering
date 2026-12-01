@@ -17,11 +17,14 @@ from pathlib import Path
 
 from . import chamada, roteamento
 from .anthropic import ClienteAnthropic, ErroFornecedor
-from .custo import Livro, Tetos
+from .custo import ErroCusto, Livro, TetoAtingido, Tetos
 from .estado import ArmazemPasta
-from .transporte import Transporte
+from .transporte import RedirecionamentoRecusado, Transporte
 
 TETO_USD = Decimal("0.01")
+# O que reprova o contrato (código 1): a API respondeu de um jeito que as respostas de teste não supõem.
+FALHAS_DO_CONTRATO = (ErroFornecedor, chamada.ErroTransitorio, chamada.Recusa, chamada.SaidaTruncada,
+                      chamada.PrecisaHumano, ErroCusto, TetoAtingido, RedirecionamentoRecusado)
 SCHEMA = {"type": "object", "required": ["ok"], "properties": {"ok": {"type": "boolean"}}}
 
 
@@ -60,6 +63,9 @@ def anthropic(ambiente: Mapping[str, str] | None = None, transporte: Transporte 
                              f"(máximo {reserva.maximo_usd}); {liq.duracao_s} s {liq.detalhe}")
                 print(linha.rstrip())
     if falha is not None:
+        if not isinstance(falha, FALHAS_DO_CONTRATO):  # disco, livro, erro inesperado: nada foi conferido
+            print(f"contrato anthropic: não rodou: {type(falha).__name__}: {falha}", file=sys.stderr)
+            return 2
         print(f"contrato anthropic: FALHOU: {type(falha).__name__}: {falha}", file=sys.stderr)
         return 1
     print(f"contrato anthropic: OK com {r.modelo.id}, saída {r.saida}, US$ {r.custo_usd}")
