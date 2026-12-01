@@ -216,7 +216,7 @@ class ClienteAnthropic:
 
         def somar(bruto: Mapping[str, Any] | None) -> None:
             for chave, valor in (bruto or {}).items():  # contagens acumuladas: vale a maior vista
-                if isinstance(valor, int) and not isinstance(valor, bool):
+                if isinstance(valor, int) and not isinstance(valor, bool) and valor >= 0:
                     uso[chave] = max(uso.get(chave, 0), valor)
 
         try:
@@ -237,8 +237,9 @@ class ClienteAnthropic:
                     parada = delta.get("stop_reason") or parada
                     detalhes_parada = delta.get("stop_details") or detalhes_parada
                     somar(dados.get("usage"))
-                    if "output_tokens" in (dados.get("usage") or {}):
-                        uso_final = True
+                    final = (dados.get("usage") or {}).get("output_tokens")
+                    if isinstance(final, int) and not isinstance(final, bool) and final >= 0:
+                        uso_final = True  # só uma contagem válida fecha o uso; null, texto ou negativo, não
                 elif tipo == "message_stop":
                     terminou = True
                 elif tipo == "error":

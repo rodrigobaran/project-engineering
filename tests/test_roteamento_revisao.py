@@ -216,7 +216,7 @@ class TestValidadeDosPrecos(unittest.TestCase):
         cliente = ClienteFalso({"a": [OK], "b": [OK]})
         resultado, livro = self.chamar_com_relogio(relogio, cliente)
         self.assertEqual((resultado.modelo.chave, cliente.contados), ("b", ["b"]))
-        texto = (livro.armazem.pasta / "custo" / "2026-12.jsonl").read_text(encoding="utf-8")
+        texto = (livro.armazem.pasta / "custo" / "livro.jsonl").read_text(encoding="utf-8")
         self.assertTrue(texto)
         self.assertTrue(all('"em": "2026-12-01T01:00:00+00:00"' in x for x in texto.splitlines()), "grava em UTC")
 

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from fabrica import chamada, custo, roteamento
 from fabrica.chamada import ErroTransitorio, Pedido, PrecisaHumano, Resposta
-from fabrica.custo import ErroCusto, Livro, Mes, PrecisaResponsavel, TetoAtingido, Tetos, Uso
+from fabrica.custo import ARQUIVO, ErroCusto, Livro, Mes, PrecisaResponsavel, TetoAtingido, Tetos, Uso
 from fabrica.estado import (ArmazemGitHub, ArmazemPasta, ErroEstado, RespostaPerdida, VersaoDesatualizada)
 from fabrica.transporte import ErroRede, RespostaHttp
 from tests.test_orquestrador import ClienteFalso
@@ -74,6 +74,19 @@ class ArmazemComGancho(ArmazemMemoria):
             raise RespostaPerdida("tempo limite")
 
 
+class ArmazemMemoriaSobre:
+    """O mesmo armazém em memória, sem os ganchos: para o gancho de um teste gravar sem se chamar de novo."""
+
+    def __init__(self, base):
+        self.base = base
+
+    def ler(self, caminho):
+        return ArmazemMemoria.ler(self.base, caminho)
+
+    def gravar(self, caminho, conteudo, versao, mensagem):
+        return ArmazemMemoria.gravar(self.base, caminho, conteudo, versao, mensagem)
+
+
 def aquecer(livro, em=AGORA):
     """Uma reserva liquidada de outra tarefa: fecha o mês anterior, para o teste olhar só a escrita seguinte."""
     liquidar(livro, reservar(livro, tarefa="aquecimento", maximo="0", em=em), "0", em=em)
@@ -90,25 +103,26 @@ def liquidar(livro, reserva, valor="0.5", em=AGORA, resultado="ok"):
 
 class TestCorrida(unittest.TestCase):
     def test_escrita_recusada_reautoriza_com_o_gasto_novo(self):
-        # Dois processos leem o mesmo livro vazio; o segundo grava primeiro. O primeiro precisa somar de novo,
-        # e então o teto do dia (5) não comporta os dois (3 + 3).
+        # Dois processos leem o mesmo livro; o segundo grava primeiro. O primeiro precisa somar de novo, e então
+        # o teto do dia (5) não comporta os dois (3 + 3).
         armazem = ArmazemComGancho()
-        outro = Livro(armazem)
+        aquecer(Livro(armazem))
         tetos = Tetos(Decimal(5), Decimal(5), Decimal(100))
-        armazem.antes = lambda: reservar(outro, tarefa="t2", maximo="3", tetos=tetos)
+        armazem.antes = lambda: reservar(Livro(armazem), tarefa="t2", maximo="3", tetos=tetos)
         with self.assertRaisesRegex(TetoAtingido, "dia"):
             reservar(Livro(armazem), tarefa="t1", maximo="3", tetos=tetos)
-        mes = Livro(armazem).mes(AGORA)
-        self.assertEqual(len(mes.reservas), 1)
+        self.assertEqual([r.tarefa for r in Livro(armazem).folha().reservas.values()], ["aquecimento", "t2"])
 
     def test_escrita_recusada_que_ainda_cabe_grava_na_segunda_volta(self):
         armazem = ArmazemComGancho()
+        aquecer(Livro(armazem))
         armazem.antes = lambda: reservar(Livro(armazem), tarefa="t2", maximo="3")
         reservar(Livro(armazem), tarefa="t1", maximo="3")
-        self.assertEqual(len(Livro(armazem).mes(AGORA).reservas), 2)
+        self.assertEqual(len(Livro(armazem).folha().reservas), 3)
 
     def test_muitas_reservas_simultaneas_nunca_passam_do_teto(self):
         armazem = ArmazemMemoria()
+        aquecer(Livro(armazem))
         tetos = Tetos(Decimal(100), Decimal(10), Decimal(100))  # o do dia comporta 10 de 1
         resultados = []
 
@@ -146,8 +160,8 @@ class TestRespostaPerdida(unittest.TestCase):
         antes = armazem.escritas
         armazem.perder_resposta = 1
         reserva = reservar(livro)
-        self.assertEqual([r.tarefa for r in livro.mes(AGORA).reservas.values()], ["aquecimento", "t1"])
-        self.assertIn(reserva.id, livro.mes(AGORA).reservas)
+        self.assertEqual([r.tarefa for r in livro.folha().reservas.values()], ["aquecimento", "t1"])
+        self.assertIn(reserva.id, livro.folha().reservas)
         self.assertEqual(armazem.escritas - antes, 1)
 
     def test_reserva_que_nao_entrou_e_gravada_de_novo(self):
@@ -155,12 +169,13 @@ class TestRespostaPerdida(unittest.TestCase):
         aquecer(Livro(armazem))
         armazem.perder_sem_gravar = 1
         reserva = reservar(Livro(armazem))
-        self.assertIn(reserva.id, Livro(armazem).mes(AGORA).reservas)
+        self.assertIn(reserva.id, Livro(armazem).folha().reservas)
 
-    def test_virada_sem_resposta_nao_vira_duas(self):
-        armazem = ArmazemComGancho(perder_resposta=1)  # a primeira escrita é a virada de outubro
+    def test_abertura_sem_resposta_nao_vira_duas(self):
+        armazem = ArmazemComGancho(perder_resposta=1)  # a primeira escrita é a abertura do livro
         reservar(Livro(armazem))
-        self.assertIsNotNone(Livro(armazem).mes(datetime(2026, 10, 1, tzinfo=UTC)).virada)
+        texto, _ = armazem.ler(ARQUIVO)
+        self.assertEqual(texto.count('"abertura"'), 1)
 
     def test_liquidacao_que_entrou_nao_vira_liquidacao_dupla(self):
         armazem = ArmazemComGancho()
@@ -168,19 +183,22 @@ class TestRespostaPerdida(unittest.TestCase):
         reserva = reservar(livro)
         armazem.perder_resposta = 1
         liquidar(livro, reserva)
-        self.assertEqual(len(livro.mes(AGORA).liquidacoes), 1)
+        self.assertEqual(len(livro.folha().liquidacoes), 1)
 
     def test_resposta_perdida_na_ultima_volta_ainda_confere_o_livro(self):
         armazem = ArmazemComGancho()
         aquecer(Livro(armazem))
         armazem.perder_resposta = 1
         reserva = reservar(Livro(armazem, corridas=1))
-        self.assertIn(reserva.id, Livro(armazem).mes(AGORA).reservas)
+        self.assertIn(reserva.id, Livro(armazem).folha().reservas)
 
 
 class TestLiquidacao(unittest.TestCase):
     def setUp(self):
         self.livro = Livro(ArmazemMemoria())
+
+    def texto(self):
+        return self.livro.armazem.ler(ARQUIVO)[0]
 
     def test_reserva_aberta_conta_o_maximo_e_a_liquidada_o_real(self):
         r = reservar(self.livro, maximo="2")
@@ -208,47 +226,48 @@ class TestLiquidacao(unittest.TestCase):
         linha = json.dumps({"tipo": "liquidacao", "id": r.id, "em": AGORA.isoformat(), "resultado": "manual",
                             "entrada": 0, "saida": 0, "cache_leitura": 0, "cache_escrita": 0, "custo_usd": "-1",
                             "duracao_s": 0, "detalhe": ""})
-        texto, _ = self.livro.armazem.ler(r.arquivo)
         with self.assertRaisesRegex(ErroCusto, "negativo"):
-            Mes.ler(texto + linha + "\n", r.arquivo)
+            Mes.ler(self.texto() + linha + "\n", ARQUIVO)
 
     def test_linhas_que_nao_fecham_sao_erro(self):
-        r = reservar(self.livro)
-        texto, _ = self.livro.armazem.ler(r.arquivo)
-        reserva = json.loads(texto)
+        reservar(self.livro)
+        texto = self.texto()
+        abertura, reserva = (json.loads(x) for x in texto.splitlines())
         casos = {
             "tipo desconhecido": dict(reserva, tipo="ajuste"),
             "campo a mais": dict(reserva, extra=1),
             "campo faltando": {k: v for k, v in reserva.items() if k != "maximo_usd"},
-            "sem fuso": dict(reserva, em="2026-11-20T15:00:00"),
+            "sem fuso": dict(reserva, id="z", em="2026-11-20T15:00:00"),
             "de outro mês": dict(reserva, id="x", em="2026-10-20T15:00:00+00:00"),
             "custo como número": dict(reserva, id="y", maximo_usd=1.5),
+            "segunda abertura": abertura,
         }
         for nome, linha in casos.items():
             with self.subTest(nome), self.assertRaises(ErroCusto):
-                Mes.ler(json.dumps(linha) + "\n", r.arquivo)
+                Mes.ler(texto + json.dumps(linha) + "\n", ARQUIVO)
         with self.assertRaisesRegex(ErroCusto, "repetida"):
-            Mes.ler(texto + texto, r.arquivo)
+            Mes.ler(texto + json.dumps(reserva) + "\n", ARQUIVO)
+        with self.assertRaisesRegex(ErroCusto, "começa pela abertura"):
+            Mes.ler(json.dumps(reserva) + "\n", ARQUIVO)
         liquidacao = {"tipo": "liquidacao", "id": "outra", "em": AGORA.isoformat(), "resultado": "ok", "entrada": 0,
                       "saida": 0, "cache_leitura": 0, "cache_escrita": 0, "custo_usd": "0", "duracao_s": 0}
         with self.assertRaisesRegex(ErroCusto, "sem reserva"):
-            Mes.ler(texto + json.dumps(liquidacao) + "\n", r.arquivo)
+            Mes.ler(texto + json.dumps(liquidacao) + "\n", ARQUIVO)
 
     def test_conciliacao_so_depois_de_incerto_e_troca_o_valor(self):
         r = reservar(self.livro, maximo="2")
         liquidar(self.livro, r, "2", resultado="incerto")
-        texto, _ = self.livro.armazem.ler(r.arquivo)
+        texto = self.texto()
         conciliacao = json.dumps({"tipo": "conciliacao", "id": r.id, "em": AGORA.isoformat(), "custo_usd": "0.4",
                                   "detalhe": "valor do console"})
-        mes = Mes.ler(texto + conciliacao + "\n", r.arquivo)
-        self.assertEqual(mes.gasto(r.id), Decimal("0.4"))
+        folha = Mes.ler(texto + conciliacao + "\n", ARQUIVO)
+        self.assertEqual(folha.gasto(r.id), Decimal("0.4"))
         with self.assertRaisesRegex(ErroCusto, "segunda conciliação"):
-            Mes.ler(texto + conciliacao + "\n" + conciliacao + "\n", r.arquivo)
+            Mes.ler(texto + conciliacao + "\n" + conciliacao + "\n", ARQUIVO)
         outra = reservar(self.livro, tarefa="t2")
         liquidar(self.livro, outra)
-        texto, _ = self.livro.armazem.ler(r.arquivo)
         with self.assertRaisesRegex(ErroCusto, "incerto"):
-            Mes.ler(texto + conciliacao.replace(r.id, outra.id) + "\n", r.arquivo)
+            Mes.ler(self.texto() + conciliacao.replace(r.id, outra.id) + "\n", ARQUIVO)
 
     def test_reserva_aberta_da_tarefa_vai_para_o_responsavel(self):
         reservar(self.livro, maximo="0.1")  # uma execução anterior parou depois de reservar
@@ -264,8 +283,15 @@ class TestLiquidacao(unittest.TestCase):
 
 
 class TestViradas(unittest.TestCase):
+    """A troca de mês arquiva o livro e recomeça com uma abertura que leva o que ainda conta."""
+
+    NOV = datetime(2026, 11, 30, 23, 59, 50, tzinfo=UTC)
+    DEZ = datetime(2026, 12, 1, 0, 0, 10, tzinfo=UTC)
+    JAN = datetime(2027, 1, 10, tzinfo=UTC)
+
     def setUp(self):
-        self.livro = Livro(ArmazemMemoria())
+        self.armazem = ArmazemMemoria()
+        self.livro = Livro(self.armazem)
 
     def test_virada_do_dia_zera_o_teto_do_dia_e_nao_o_da_tarefa(self):
         ontem = AGORA - timedelta(days=1)
@@ -276,33 +302,91 @@ class TestViradas(unittest.TestCase):
         with self.assertRaisesRegex(TetoAtingido, "tarefa"):
             reservar(self.livro, tarefa="t1", maximo="1.01")
 
-    def test_virada_do_mes_le_o_anterior_para_a_tarefa(self):
-        fim = datetime(2026, 11, 30, 23, 59, tzinfo=UTC)
-        inicio = datetime(2026, 12, 1, 0, 1, tzinfo=UTC)
-        liquidar(self.livro, reservar(self.livro, maximo="4", em=fim), "4", em=fim)
-        gastos = self.livro.gastos("t1", inicio)
+    def test_virada_do_mes_arquiva_e_leva_a_tarefa(self):
+        liquidar(self.livro, reservar(self.livro, maximo="4", em=self.NOV), "4", em=self.NOV)
+        gastos = self.livro.gastos("t1", self.DEZ)
         self.assertEqual((gastos.tarefa, gastos.dia, gastos.mes), (Decimal(4), Decimal(0), Decimal(0)))
         with self.assertRaisesRegex(TetoAtingido, "tarefa"):
-            reservar(self.livro, maximo="1.01", em=inicio)
-        r = reservar(self.livro, maximo="1", em=inicio)
-        self.assertEqual((r.arquivo, r.tarefa_desde.isoformat()), ("custo/2026-12.jsonl", "2026-11-30"))
+            reservar(self.livro, maximo="1.01", em=self.DEZ)
+        r = reservar(self.livro, maximo="1", em=self.DEZ)
+        self.assertEqual(r.tarefa_desde.isoformat(), "2026-11-30")
+        self.assertEqual(self.livro.folha().mes, "2026-12")
+        self.assertEqual(len(self.livro.mes(self.NOV).reservas), 1)  # novembro, arquivado
+        self.assertIn("custo/arquivo/2026-11.jsonl", self.armazem.arquivos)
 
     def test_virada_de_janeiro(self):
         r = reservar(self.livro, em=datetime(2026, 12, 31, 23, 0, tzinfo=UTC))
         liquidar(self.livro, r, em=datetime(2027, 1, 1, 1, 0, tzinfo=UTC))
         self.assertEqual(self.livro.gastos("t1", datetime(2027, 1, 1, 2, 0, tzinfo=UTC)).tarefa, Decimal("0.5"))
 
-    def test_liquidacao_vai_para_o_mes_da_reserva(self):
-        r = reservar(self.livro, em=datetime(2026, 11, 30, 23, 59, tzinfo=UTC))
-        liquidar(self.livro, r, em=datetime(2026, 12, 1, 0, 2, tzinfo=UTC))
-        self.assertIn(r.id, self.livro.mes(datetime(2026, 11, 5, tzinfo=UTC)).liquidacoes)
-        self.assertIsNone(self.livro.armazem.ler("custo/2026-12.jsonl")[0])
+    def test_execucao_atrasada_para_depois_da_virada(self):
+        # A (relógio em 30/11) lê o livro de novembro e pausa; B (já em 1/12) vira o mês e reserva; a escrita de
+        # A é recusada pelo sha, e na volta seguinte o livro já está em dezembro: A para.
+        armazem = ArmazemComGancho()
+        aquecer(Livro(armazem), em=datetime(2026, 11, 20, tzinfo=UTC))
+        armazem.antes = lambda: reservar(Livro(armazem), maximo="3", em=self.DEZ)
+        with self.assertRaisesRegex(ErroCusto, "relógio está atrasado"):
+            reservar(Livro(armazem), tarefa="t9", maximo="3", em=self.NOV)
+        self.assertEqual([r.tarefa for r in Livro(armazem).folha().reservas.values()], ["t1"])
 
-    def test_reserva_aberta_do_mes_anterior_conta_no_mes_corrente(self):
-        reservar(self.livro, tarefa="velha", maximo="30", em=datetime(2026, 10, 31, 23, 0, tzinfo=UTC),
-                 tetos=GRANDE)
-        gastos = self.livro.gastos("t1", AGORA)
-        self.assertEqual(gastos.mes, Decimal(30))
+    def test_reserva_de_novembro_conta_na_tarefa_em_dezembro(self):
+        reservar(self.livro, maximo="3", em=self.NOV)  # fica aberta
+        with self.assertRaises(PrecisaResponsavel):
+            reservar(self.livro, maximo="3", em=self.DEZ)
+        [pendente] = self.livro.abertas(self.DEZ, "t1")
+        self.assertEqual(pendente.mes, "2026-11")
+        liquidar(self.livro, self.livro.mes(self.NOV).reservas[pendente.id], "3", em=self.DEZ)
+        with self.assertRaisesRegex(TetoAtingido, "tarefa t1"):
+            reservar(self.livro, maximo="3", em=self.DEZ)
+
+    def test_reserva_aberta_atravessa_meses_vazios(self):
+        # Outubro com reserva aberta; novembro e dezembro sem nenhuma execução; janeiro.
+        outubro = datetime(2026, 10, 20, tzinfo=UTC)
+        reservar(self.livro, tarefa="velha", maximo="30", em=outubro, tetos=GRANDE)
+        with self.assertRaisesRegex(PrecisaResponsavel, "de 2026-10"):
+            reservar(self.livro, tarefa="velha", maximo="1", em=self.JAN, tetos=GRANDE)
+        self.assertEqual(self.livro.gastos("outra", self.JAN).mes, Decimal(30))
+        with self.assertRaisesRegex(TetoAtingido, "mês 2027-01"):
+            reservar(self.livro, tarefa="nova", maximo="80", em=self.JAN,
+                     tetos=Tetos(Decimal(1000), Decimal(1000), Decimal(100)))
+
+    def test_reserva_atrasada_de_um_mes_sem_livro_nao_escapa(self):
+        # Achado da 3ª rodada: com um arquivo por mês, novembro sem arquivo gravava depois de janeiro sem conflito.
+        # Com o livro único, a escrita atrasada esbarra no sha da virada e para.
+        armazem = ArmazemComGancho()
+        aquecer(Livro(armazem), em=datetime(2026, 10, 20, tzinfo=UTC))
+        armazem.antes = lambda: reservar(Livro(armazem), tarefa="nova", maximo="80", em=self.JAN,
+                                         tetos=Tetos(Decimal(1000), Decimal(1000), Decimal(100)))
+        with self.assertRaisesRegex(ErroCusto, "relógio está atrasado"):
+            reservar(Livro(armazem), tarefa="velha", maximo="30", em=datetime(2026, 11, 15, tzinfo=UTC),
+                     tetos=GRANDE)
+
+    def test_tarefa_de_outubro_nao_parece_nova_depois(self):
+        for dia, tarefa in ((datetime(2026, 10, 20, tzinfo=UTC), "t1"), (datetime(2026, 11, 20, tzinfo=UTC), "t2"),
+                            (datetime(2026, 12, 20, tzinfo=UTC), "t3")):
+            liquidar(self.livro, reservar(self.livro, tarefa=tarefa, maximo="4", em=dia), "4", em=dia)
+        with self.assertRaisesRegex(PrecisaResponsavel, "começou em 2026-10-20"):
+            reservar(self.livro, tarefa="t1", maximo="1", em=self.JAN)
+
+    def test_tarefa_nao_e_esquecida_nem_depois_de_um_ano(self):
+        # Achado da 3ª rodada: com o esquecimento em 12 meses, a tarefa recuperava o orçamento inteiro.
+        inicio = datetime(2026, 1, 20, tzinfo=UTC)
+        liquidar(self.livro, reservar(self.livro, maximo="4", em=inicio), "4", em=inicio)
+        for n in range(1, 14):
+            dia = datetime(2026 + (n // 12), n % 12 + 1, 5, tzinfo=UTC)
+            liquidar(self.livro, reservar(self.livro, tarefa=f"x{n}", maximo="0", em=dia), "0", em=dia)
+        with self.assertRaisesRegex(PrecisaResponsavel, "começou em 2026-01-20"):
+            reservar(self.livro, maximo="4", em=datetime(2027, 3, 10, tzinfo=UTC))
+
+    def test_reserva_fechada_a_mao_depois_da_virada_libera_a_tarefa(self):
+        r = reservar(self.livro, tarefa="velha", maximo="1", em=datetime(2026, 10, 20, tzinfo=UTC))
+        reservar(self.livro, tarefa="outra", maximo="1", em=datetime(2026, 11, 5, tzinfo=UTC))  # vira o mês
+        liquidar(self.livro, r, "0.2", em=self.DEZ, resultado="manual")
+        self.assertEqual([p.tarefa for p in self.livro.abertas()], ["outra"])
+
+    def test_reserva_aberta_de_antes_conta_no_mes_corrente(self):
+        reservar(self.livro, tarefa="velha", maximo="30", em=datetime(2026, 10, 31, 23, 0, tzinfo=UTC), tetos=GRANDE)
+        self.assertEqual(self.livro.gastos("t1", AGORA).mes, Decimal(30))
         tetos = Tetos(Decimal(100), Decimal(100), Decimal(50))
         with self.assertRaisesRegex(TetoAtingido, "mês 2026-11"):
             reservar(self.livro, maximo="20.01", tetos=tetos)
@@ -317,128 +401,36 @@ class TestViradas(unittest.TestCase):
             reservar(self.livro, tarefa="nova", maximo="4.01", tetos=tetos)  # 76 + 4,01: cabe no dia, não em 80
         reservar(self.livro, tarefa="nova", maximo="4.01")  # o de 100 comporta
 
-    def test_tarefa_que_comecou_antes_do_mes_anterior_vai_para_o_responsavel(self):
-        outubro = datetime(2026, 10, 31, 22, 0, tzinfo=UTC)
-        novembro = datetime(2026, 11, 30, 22, 0, tzinfo=UTC)
-        liquidar(self.livro, reservar(self.livro, maximo="1", em=outubro), "1", em=outubro)
-        liquidar(self.livro, reservar(self.livro, maximo="1", em=novembro), "1", em=novembro)
-        with self.assertRaisesRegex(PrecisaResponsavel, "começou em 2026-10-31"):
-            reservar(self.livro, maximo="1", em=datetime(2026, 12, 1, 1, 0, tzinfo=UTC))
+    def test_virada_interrompida_retoma_com_o_livro_inteiro(self):
+        # A cópia do arquivo entrou, o livro novo não (outro processo gravou no meio): a volta seguinte copia de
+        # novo, com o texto mais longo, e só então recomeça o livro.
+        armazem = ArmazemComGancho()
+        aquecer(Livro(armazem), em=self.NOV)
+        original = armazem.gravar
+        estado = {"feito": False}
+
+        def gravar(caminho, conteudo, versao, mensagem):
+            original(caminho, conteudo, versao, mensagem)
+            if caminho.startswith("custo/arquivo/") and not estado["feito"]:
+                estado["feito"] = True
+                reservar(Livro(ArmazemMemoriaSobre(armazem)), tarefa="tardia", maximo="1",
+                         em=datetime(2026, 11, 30, 23, 59, 59, tzinfo=UTC))
+
+        armazem.gravar = gravar
+        reservar(Livro(armazem), tarefa="nova", maximo="1", em=self.DEZ)
+        copia, _ = armazem.ler("custo/arquivo/2026-11.jsonl")
+        self.assertIn('"tardia"', copia)  # a reserva que entrou no meio está no arquivo
+        self.assertEqual([p.tarefa for p in Livro(armazem).abertas()], ["tardia", "nova"])
+
+    def test_copia_que_nao_e_o_comeco_do_livro_para(self):
+        aquecer(self.livro, em=self.NOV)
+        self.armazem.arquivos["custo/arquivo/2026-11.jsonl"] = "outra coisa\n"
+        with self.assertRaisesRegex(ErroCusto, "confira à mão"):
+            reservar(self.livro, em=self.DEZ)
 
     def test_instante_sem_fuso_e_erro(self):
         with self.assertRaises(ErroCusto):
             reservar(self.livro, em=datetime(2026, 11, 20, 15, 0))
-
-
-class TestVirada(unittest.TestCase):
-    """A virada do mês fecha o anterior com o sha dele, para as execuções dos dois lados se enxergarem."""
-
-    NOV = datetime(2026, 11, 30, 23, 59, 50, tzinfo=UTC)
-    DEZ = datetime(2026, 12, 1, 0, 0, 10, tzinfo=UTC)
-
-    def test_execucao_atrasada_nao_grava_depois_da_virada(self):
-        # A (relógio em 30/11) lê novembro e pausa; B (já em 1/12) fecha novembro e reserva em dezembro; A não
-        # pode mais gravar em novembro. Antes, as duas reservas de 3 passavam do teto de 5 juntas.
-        armazem = ArmazemComGancho()
-        aquecer(Livro(armazem), em=datetime(2026, 11, 20, tzinfo=UTC))
-        armazem.antes = lambda: reservar(Livro(armazem), maximo="3", em=self.DEZ)
-        with self.assertRaisesRegex(ErroCusto, "relógio deste runner está atrasado"):
-            reservar(Livro(armazem), maximo="3", em=self.NOV)
-        novembro = Livro(armazem).mes(self.NOV)
-        self.assertIsNotNone(novembro.virada)
-        self.assertEqual([r.tarefa for r in novembro.reservas.values()], ["aquecimento"])
-
-    def test_reserva_de_novembro_conta_na_tarefa_em_dezembro(self):
-        livro = Livro(ArmazemMemoria())
-        reservar(livro, maximo="3", em=self.NOV)  # fica aberta
-        with self.assertRaises(PrecisaResponsavel):
-            reservar(livro, maximo="3", em=self.DEZ)
-        liquidar(livro, livro.mes(self.NOV).reservas[livro.abertas(self.DEZ, "t1")[0].id], "3", em=self.DEZ)
-        with self.assertRaisesRegex(TetoAtingido, "tarefa t1"):
-            reservar(livro, maximo="3", em=self.DEZ)
-
-    def test_reserva_aberta_de_outubro_atravessa_novembro_vazio(self):
-        livro = Livro(ArmazemMemoria())
-        outubro = datetime(2026, 10, 20, tzinfo=UTC)
-        reservar(livro, tarefa="velha", maximo="30", em=outubro, tetos=GRANDE)  # fica aberta
-        # Ninguém reservou em novembro. Em dezembro, a reserva aberta de outubro ainda bloqueia a tarefa e conta
-        # no mês.
-        with self.assertRaisesRegex(PrecisaResponsavel, "custo/2026-10.jsonl"):
-            reservar(livro, tarefa="velha", maximo="1", em=self.DEZ, tetos=GRANDE)
-        self.assertEqual(livro.gastos("outra", self.DEZ).mes, Decimal(30))
-        self.assertEqual([p.tarefa for p in livro.abertas(self.DEZ)], ["velha"])
-        with self.assertRaisesRegex(TetoAtingido, "mês 2026-12"):
-            reservar(livro, tarefa="nova", maximo="71", em=self.DEZ,
-                     tetos=Tetos(Decimal(1000), Decimal(1000), Decimal(100)))
-
-    def test_tarefa_de_outubro_sem_novembro_nao_parece_nova_em_dezembro(self):
-        livro = Livro(ArmazemMemoria())
-        outubro = datetime(2026, 10, 20, tzinfo=UTC)
-        liquidar(livro, reservar(livro, maximo="4", em=outubro), "4", em=outubro)
-        with self.assertRaisesRegex(PrecisaResponsavel, "começou em 2026-10-20"):
-            reservar(livro, maximo="4", em=self.DEZ)
-
-    def test_reserva_fechada_a_mao_depois_da_virada_libera_a_tarefa(self):
-        livro = Livro(ArmazemMemoria())
-        outubro = datetime(2026, 10, 20, tzinfo=UTC)
-        r = reservar(livro, tarefa="velha", maximo="1", em=outubro)
-        reservar(livro, tarefa="outra", maximo="1", em=datetime(2026, 11, 5, tzinfo=UTC))  # fecha outubro
-        liquidar(livro, r, "0.2", em=self.DEZ, resultado="manual")
-        self.assertEqual([p.tarefa for p in livro.abertas(self.DEZ)], ["outra"])
-
-    def test_virada_nao_aceita_reserva_depois(self):
-        livro = Livro(ArmazemMemoria())
-        reservar(livro, em=self.NOV)
-        reservar(livro, tarefa="t2", em=self.DEZ)
-        texto, _ = livro.armazem.ler("custo/2026-11.jsonl")
-        reserva = [x for x in texto.splitlines() if '"reserva"' in x][0].replace('"t1"', '"t3"')
-        reserva = reserva.replace(json.loads(reserva)["id"], "outro-id")
-        with self.assertRaisesRegex(ErroCusto, "depois da virada"):
-            Mes.ler(texto + reserva + "\n", "custo/2026-11.jsonl")
-        with self.assertRaisesRegex(ErroCusto, "segunda virada"):
-            virada = [x for x in texto.splitlines() if '"virada"' in x][0]
-            Mes.ler(texto + virada + "\n", "custo/2026-11.jsonl")
-
-    def test_reserva_aberta_atravessa_varios_meses_vazios(self):
-        # Outubro com reserva aberta; novembro e dezembro sem nenhuma execução; janeiro.
-        livro = Livro(ArmazemMemoria())
-        outubro = datetime(2026, 10, 20, tzinfo=UTC)
-        janeiro = datetime(2027, 1, 10, tzinfo=UTC)
-        reservar(livro, tarefa="velha", maximo="30", em=outubro, tetos=GRANDE)
-        with self.assertRaisesRegex(PrecisaResponsavel, "custo/2026-10.jsonl"):
-            reservar(livro, tarefa="velha", maximo="1", em=janeiro, tetos=GRANDE)
-        self.assertEqual(livro.gastos("outra", janeiro).mes, Decimal(30))
-        with self.assertRaisesRegex(TetoAtingido, "mês 2027-01"):
-            reservar(livro, tarefa="nova", maximo="80", em=janeiro, tetos=Tetos(Decimal(1000), Decimal(1000),
-                                                                               Decimal(100)))
-
-    def test_inicio_da_tarefa_e_herdado_de_virada_em_virada(self):
-        # Tarefa liquidada em outubro; outras tarefas em novembro e dezembro; a mesma tarefa em janeiro não é
-        # nova: começou antes do mês anterior.
-        livro = Livro(ArmazemMemoria())
-        for dia, tarefa in ((datetime(2026, 10, 20, tzinfo=UTC), "t1"), (datetime(2026, 11, 20, tzinfo=UTC), "t2"),
-                            (datetime(2026, 12, 20, tzinfo=UTC), "t3")):
-            liquidar(livro, reservar(livro, tarefa=tarefa, maximo="4", em=dia), "4", em=dia)
-        with self.assertRaisesRegex(PrecisaResponsavel, "começou em 2026-10-20"):
-            reservar(livro, tarefa="t1", maximo="4", em=datetime(2027, 1, 10, tzinfo=UTC))
-
-    def test_tarefa_esquecida_depois_de_um_ano(self):
-        livro = Livro(ArmazemMemoria())
-        inicio = datetime(2026, 1, 20, tzinfo=UTC)
-        liquidar(livro, reservar(livro, maximo="1", em=inicio), "1", em=inicio)
-        for n in range(1, 14):
-            dia = datetime(2026 + (n // 12), n % 12 + 1, 5, tzinfo=UTC)
-            liquidar(livro, reservar(livro, tarefa=f"x{n}", maximo="0", em=dia), "0", em=dia)
-        reservar(livro, maximo="1", em=datetime(2027, 3, 10, tzinfo=UTC))  # 14 meses depois: nova
-
-    def test_duas_execucoes_no_mes_novo_gravam_uma_virada_so(self):
-        armazem = ArmazemComGancho()
-        reservar(Livro(armazem), em=self.NOV)
-        armazem.antes = lambda: reservar(Livro(armazem), tarefa="t2", maximo="1", em=self.DEZ)
-        reservar(Livro(armazem), tarefa="t3", maximo="1", em=self.DEZ)
-        texto, _ = armazem.ler("custo/2026-11.jsonl")
-        self.assertEqual(texto.count('"virada"'), 1)
-        self.assertEqual(len(Livro(armazem).mes(self.DEZ).reservas), 2)
 
 
 class TestCacheDeEscrita(unittest.TestCase):
@@ -689,7 +681,7 @@ class TestArmazemGitHub(unittest.TestCase):
         livro = Livro(a)
         r = reservar(livro)
         liquidar(livro, r)
-        self.assertEqual(set(servidor.arquivos), {"custo/2026-10.jsonl", "custo/2026-11.jsonl"})
+        self.assertEqual(set(servidor.arquivos), {"custo/livro.jsonl"})
         self.assertEqual(livro.gastos("t1", AGORA).tarefa, Decimal("0.5"))
         self.assertTrue(all(r.metodo in ("GET", "PUT") for r in servidor.requisicoes))
         self.assertTrue(all(r.cabecalhos["accept"] == "application/vnd.github.object+json"
@@ -699,10 +691,10 @@ class TestArmazemGitHub(unittest.TestCase):
         servidor = GitHubFalso()
         a = ArmazemGitHub("dono/fabrica-estado", "tok", servidor)
         aquecer(Livro(a))
-        texto, sha = a.ler("custo/2026-11.jsonl")
-        a.gravar("custo/2026-11.jsonl", texto + "\n", sha, "outro processo")
+        texto, sha = a.ler(ARQUIVO)
+        a.gravar(ARQUIVO, texto + "\n", sha, "outro processo")
         with self.assertRaises(VersaoDesatualizada):
-            a.gravar("custo/2026-11.jsonl", texto, sha, "este processo")
+            a.gravar(ARQUIVO, texto, sha, "este processo")
 
 
 class TestArmazemPasta(unittest.TestCase):

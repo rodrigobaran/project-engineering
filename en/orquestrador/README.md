@@ -1,4 +1,4 @@
-<!-- mirror of orquestrador/README.md sha256:8a88601d90cac60a92ee95983655b6235b84edbb8ccbd8d95b1b1f8e4205d484; edit the Portuguese source first -->
+<!-- mirror of orquestrador/README.md sha256:259486b764e1854809072128dd56cc0b4ad78cdc8321e159038a6171119ca07e; edit the Portuguese source first -->
 # Orchestrator
 
 The engine that takes a task from triage to merge, decided in ADR 0002
@@ -94,35 +94,34 @@ because that would trade quality for budget without anyone seeing it.
 
 ## The cost ledger
 
-One file per UTC month, `custo/AAAA-MM.jsonl`, append-only, in the private state repository. Each attempt
-becomes two lines:
+A single file, `custo/livro.jsonl`, in the private state repository. Every write sends the `sha` of the file
+that was read, and GitHub refuses it if another process wrote first. A single file means a single version:
+reservation, settlement and month rollover compete for the same `sha`, and none goes through without seeing
+the others. Each attempt becomes two lines:
 
 - **`reserva`** (reservation), before the call: id, task, role, vendor, model, attempt, SHA and the maximum
-  cost. Reading the file, adding up the spend, checking the three ceilings and writing the reservation are a
-  single step. The write sends the `sha` of the file that was read; if another process wrote first, GitHub
-  refuses, and the step starts over, adding up again. The call only goes out after the reservation is written.
+  cost. Reading the ledger, adding up the spend, checking the three ceilings and writing the reservation are a
+  single step. If the write is refused, the step starts over, adding up again. The call only goes out after
+  the reservation is written.
 - **`liquidacao`** (settlement), afterwards: the result, the tokens (input, output, cache reads and writes),
-  the cost and the duration. One per reservation, in the file for the reservation's month.
+  the cost and the duration. One per reservation.
 
 Spending is the sum of the settlements plus the open reservations, at the maximum. When a write gets no
 response, the ledger is read again before retrying, so the same line is not written twice. An unreadable line
-in the ledger is an error: without the whole ledger, there is no way to know the spend.
+in the ledger is an error: without the whole ledger, there is no way to know the spend. The day is the
+reservation's, in UTC.
 
-The day and the month are the reservation's, in UTC. The task ceiling reads the current month and the one
-before; a task that started earlier than that goes to the owner.
-
-**Month rollover.** The first reservation of a month writes a `virada` (rollover) line into the previous
-month's file, with that file's `sha`, and only then writes its own. After the rollover, the closed month
-accepts no reservation: a run whose clock is behind stops, instead of writing into the old month while another
-run already spends in the new one. The rollover starts from the rollover of the last month that has a file,
-even with months without any reservation in between, and carries forward the reservations still open, from any
-month, and the start of each task seen in the last year. An open reservation from an earlier month counts in
-the current month and blocks its task until it is closed.
+**Month rollover.** The ledger's first line is the `abertura` (opening), with the UTC month. The first
+reservation of a new month copies the ledger to `custo/arquivo/AAAA-MM.jsonl` and restarts the ledger with a
+new opening, which carries the reservations still open and each task's history: the day it started and how
+much it has spent. The history does not forget a task. A run whose clock is behind the ledger's month stops.
+An open reservation from an earlier month counts in the current month and blocks its task until it is
+closed; a task that started before the previous month goes to the owner.
 
 **What the owner closes by hand.** The vendor's console is the source of truth. An open reservation (the run
 stopped between the call and the settlement) is closed with a `liquidacao` line with result `manual` and the
-console amount. An `incerto` settlement gets a `conciliacao` (reconciliation) line, with the same id and the
-console amount. Both go in a commit to the state repository.
+console amount. An `incerto` settlement in the current month gets a `conciliacao` (reconciliation) line, with
+the same id and the console amount. Both go in a commit to the state repository.
 
 The reasons for each model switch come back in the call's result (`Resultado.motivos`), for the PR
 description, and in `PrecisaHumano`.

@@ -72,7 +72,7 @@ class Base(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.livro = Livro(ArmazemPasta(Path(self.tmp.name)))
-        self.arquivo = Path(self.tmp.name) / "custo" / "2026-11.jsonl"
+        self.arquivo = Path(self.tmp.name) / "custo" / "livro.jsonl"
         self.esperas: list[float] = []
 
     def pedido(self, papel="planejador", **kw):
@@ -307,7 +307,7 @@ class TestCusto(Base):
         self.assertEqual(self.liquidacoes()[0].custo_usd, Decimal("0.123456"))
         linhas = [json.loads(x) for x in self.arquivo.read_text(encoding="utf-8").splitlines()]
         self.assertEqual([(x["tipo"], x.get("custo_usd"), x.get("maximo_usd")) for x in linhas],
-                         [("reserva", None, "0.123456"), ("liquidacao", "0.123456", None)])
+                         [("abertura", None, None), ("reserva", None, "0.123456"), ("liquidacao", "0.123456", None)])
 
     def test_tetos_do_ambiente(self):
         t = Tetos.do_ambiente({"ORQ_TETO_TAREFA_USD": "5", "ORQ_TETO_DIA_USD": "20"})
@@ -510,7 +510,8 @@ class TestChamada(Base):
 
     def test_cada_linha_do_livro_tem_os_campos_do_adr(self):
         self.chamar(self.pedido(), ClienteFalso({"fable-5-2": [self.ok()]}))
-        reserva, liquidacao = [json.loads(x) for x in self.arquivo.read_text(encoding="utf-8").splitlines()]
+        abertura, reserva, liquidacao = [json.loads(x) for x in self.arquivo.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual((abertura["tipo"], abertura["mes"]), ("abertura", "2026-11"))
         self.assertEqual(set(reserva), {"tipo", "id", "em", "tarefa", "tarefa_desde", "papel", "fornecedor", "modelo",
                                         "tentativa", "maximo_usd", "sha"})
         self.assertEqual(set(liquidacao), {"tipo", "id", "em", "resultado", "entrada", "saida", "cache_leitura",

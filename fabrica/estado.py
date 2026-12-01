@@ -56,9 +56,6 @@ class Armazem(Protocol):
         """Grava só se a versão atual for `versao` (None: o arquivo ainda não existe)."""
         ...
 
-    def listar(self, pasta: str) -> list[str]:
-        """Os caminhos dos arquivos `.jsonl` da pasta, em ordem. Pasta que não existe: lista vazia."""
-        ...
 
 
 def _conferir_caminho(caminho: str) -> str:
@@ -75,15 +72,6 @@ class ArmazemPasta:
 
     def _arquivo(self, caminho: str) -> Path:
         return self.pasta / _conferir_caminho(caminho)
-
-    def listar(self, pasta: str) -> list[str]:
-        if not re.fullmatch(r"[a-z0-9-]+", pasta):
-            raise ErroEstado(f"pasta fora do formato do livro: {pasta!r}")
-        alvo = self.pasta / pasta
-        if not alvo.is_dir():
-            return []
-        return sorted(f"{pasta}/{p.name}" for p in alvo.iterdir() if p.is_file() and _CAMINHO.fullmatch(
-            f"{pasta}/{p.name}"))
 
     def ler(self, caminho: str) -> tuple[str | None, str | None]:
         arquivo = self._arquivo(caminho)
@@ -182,21 +170,6 @@ class ArmazemGitHub:
         except (ValueError, TypeError) as e:  # base64 ou UTF-8 inválidos
             raise ErroEstado(f"leitura de {caminho}: conteúdo ilegível ({e})") from e
         return texto, sha
-
-    def listar(self, pasta: str) -> list[str]:
-        if not re.fullmatch(r"[a-z0-9-]+", pasta):
-            raise ErroEstado(f"pasta fora do formato do livro: {pasta!r}")
-        ref = urllib.parse.quote(self.branch, safe="")
-        try:
-            status, dados = self._requisitar("GET", f"/repos/{self.repo}/contents/{pasta}?ref={ref}")
-        except (ErroRede, RedirecionamentoRecusado) as e:
-            raise ErroEstado(f"listagem de {pasta}: {e}") from e
-        if status == 404:
-            return []
-        if status != 200 or not isinstance(dados, list):
-            raise ErroEstado(f"listagem de {pasta}: HTTP {status}")
-        caminhos = [f"{pasta}/{x.get('name')}" for x in dados if isinstance(x, dict) and x.get("type") == "file"]
-        return sorted(c for c in caminhos if _CAMINHO.fullmatch(c))
 
     def gravar(self, caminho: str, conteudo: str, versao: str | None, mensagem: str) -> None:
         corpo = {"message": mensagem, "branch": self.branch,

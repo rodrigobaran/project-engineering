@@ -92,34 +92,32 @@ porque isso trocaria qualidade por orçamento sem ninguém ver.
 
 ## O livro de custo
 
-Um arquivo por mês UTC, `custo/AAAA-MM.jsonl`, só de acréscimo, no repositório privado de estado. Cada
-tentativa vira duas linhas:
+Um arquivo só, `custo/livro.jsonl`, no repositório privado de estado. Toda escrita manda o `sha` do arquivo
+lido, e o GitHub recusa se outro processo gravou antes. Um arquivo só quer dizer uma versão só: reserva,
+liquidação e troca de mês disputam o mesmo `sha`, e nenhuma passa sem ver as outras. Cada tentativa vira duas
+linhas:
 
 - **`reserva`**, antes da chamada: id, tarefa, papel, fornecedor, modelo, tentativa, SHA e o custo máximo.
-  Ler o arquivo, somar o gasto, conferir os três tetos e gravar a reserva são um passo só. A escrita manda o
-  `sha` do arquivo lido; se outro processo gravou antes, o GitHub recusa, e o passo recomeça do zero, com a
-  soma de novo. A chamada só sai depois que a reserva foi gravada.
+  Ler o livro, somar o gasto, conferir os três tetos e gravar a reserva são um passo só. Se a escrita é
+  recusada, o passo recomeça do zero, com a soma de novo. A chamada só sai depois que a reserva foi gravada.
 - **`liquidacao`**, depois: o resultado, os tokens (entrada, saída, leitura e escrita de cache), o custo e a
-  duração. Uma por reserva, no arquivo do mês da reserva.
+  duração. Uma por reserva.
 
 O gasto é a soma das liquidações mais as reservas abertas, pelo máximo. Quando a escrita fica sem resposta, o
 livro é relido antes de tentar de novo, para não gravar a mesma linha duas vezes. Linha ilegível no livro é
-erro: sem o livro inteiro, não há como saber o gasto.
+erro: sem o livro inteiro, não há como saber o gasto. O dia é o da reserva, em UTC.
 
-O dia e o mês são os da reserva, em UTC. O teto da tarefa lê o mês corrente e o anterior; tarefa que começou
-antes disso vai para o responsável.
-
-**Virada do mês.** A primeira reserva de um mês grava uma linha `virada` no arquivo do mês anterior, com o
-`sha` dele, e só depois grava a própria. Depois da virada, o mês fechado não aceita reserva: uma execução com o
-relógio atrasado para, em vez de gravar no mês velho enquanto outra já gasta no novo. A virada parte da virada
-do último mês que tem arquivo, mesmo com meses sem nenhuma reserva no meio, e leva adiante as reservas ainda
-abertas, de qualquer mês, e o início de cada tarefa vista no último ano. Reserva aberta de um mês anterior
-conta no mês corrente e bloqueia a sua tarefa até ser fechada.
+**Troca de mês.** A primeira linha do livro é a `abertura`, com o mês UTC. A primeira reserva de um mês novo
+copia o livro para `custo/arquivo/AAAA-MM.jsonl` e recomeça o livro com uma abertura nova, que leva as reservas
+ainda abertas e o histórico de cada tarefa: o dia em que começou e quanto já gastou. O histórico não esquece
+tarefa. Uma execução com o relógio atrás do mês do livro para. Reserva aberta de um mês anterior conta no mês
+corrente e bloqueia a sua tarefa até ser fechada; tarefa que começou antes do mês anterior vai para o
+responsável.
 
 **O que o responsável fecha à mão.** O console do fornecedor é a fonte da verdade. Reserva aberta (a execução
 parou entre a chamada e a liquidação) fecha com uma linha `liquidacao` de resultado `manual` e o valor do
-console. Liquidação `incerto` ganha uma linha `conciliacao`, com o mesmo id e o valor do console. As duas
-entram num commit no repositório de estado.
+console. Liquidação `incerto` do mês corrente ganha uma linha `conciliacao`, com o mesmo id e o valor do
+console. As duas entram num commit no repositório de estado.
 
 Os motivos de cada troca de modelo voltam no resultado da chamada (`Resultado.motivos`), para a descrição do
 PR, e no `PrecisaHumano`.
