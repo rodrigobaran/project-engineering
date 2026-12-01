@@ -13,8 +13,10 @@ https://platform.claude.com/docs/en/api/errors e https://platform.claude.com/doc
   da tabela de roteamento e do log.
 - Erros: 408, 429 e 5xx são transitórios (salvo `x-should-retry: false`). O 429 do limite de gasto do console
   é definitivo, porque é um teto. Os outros 4xx são definitivos.
-- Cobrança: a resposta de erro HTTP chega antes de gerar e não é cobrada (`incerto=False`, `sem_cobranca`).
-  Rede que cai, erro no meio do stream e stream sem fim são incertos: `chamada.py` conta o máximo.
+- Cobrança: só o 429 (limite de taxa) e o 529 (sobrecarga) são recusados antes de gerar, e só eles contam
+  como não cobrados (`incerto=False`). Um 5xx pode vir de um gateway depois de o pedido ser processado, e a
+  rede pode cair depois do envio: os dois são incertos, e `chamada.py` conta o máximo. Também conta o máximo
+  a resposta que termina sem o uso (`usage`) completo. O 4xx definitivo não é cobrado (`sem_cobranca`).
 """
 from __future__ import annotations
 
@@ -50,8 +52,9 @@ class ErroFornecedor(Exception):
 
     @property
     def sem_cobranca(self) -> bool:
-        """Resposta de erro HTTP, antes de gerar: não é cobrada. Sem status, o erro veio no meio da resposta."""
-        return self.status is not None
+        """Resposta 4xx, antes de gerar: não é cobrada. Sem status, o erro veio no meio da resposta; 5xx pode
+        ter vindo depois de o pedido ser processado."""
+        return self.status is not None and 400 <= self.status < 500
 
 
 def schema_para_api(schema: Any) -> Any:
@@ -73,9 +76,13 @@ def schema_para_api(schema: Any) -> Any:
     return copia
 
 
-def _uso(bruto: Mapping[str, Any]) -> Uso:
-    # A escrita de cache tem preço próprio (até 2 vezes a entrada, com TTL de 1 h). Este cliente não pede cache;
-    # se a API registrar escrita mesmo assim, ela vai no campo dela e é cobrada pelo preço dela.
+def _uso(bruto: Mapping[str, Any]) -> Uso | None:
+    """O uso que a API informou, ou None quando faltam a entrada ou a saída: aí o custo é desconhecido.
+
+    A escrita de cache tem preço próprio (até 2 vezes a entrada, com TTL de 1 h). Este cliente não pede cache;
+    se a API registrar escrita mesmo assim, ela vai no campo dela e é cobrada pelo preço dela."""
+    if "input_tokens" not in bruto or "output_tokens" not in bruto:
+        return None
     return Uso(entrada=int(bruto.get("input_tokens") or 0), saida=int(bruto.get("output_tokens") or 0),
                cache_leitura=int(bruto.get("cache_read_input_tokens") or 0),
                cache_escrita=int(bruto.get("cache_creation_input_tokens") or 0))
@@ -170,8 +177,10 @@ class ClienteAnthropic:
             raise ErroFornecedor(f"limite de gasto do console atingido. {motivo}", resposta.status, tipo)
         if resposta.cabecalhos.get("x-should-retry", "").lower() == "false":
             raise ErroFornecedor(motivo, resposta.status, tipo)
-        if resposta.status in (408, 429) or resposta.status >= 500:
+        if resposta.status in (429, 529):  # recusado antes de gerar: não é cobrado
             raise ErroTransitorio(motivo, retry_after, incerto=False)
+        if resposta.status == 408 or resposta.status >= 500:  # pode ter sido processado: incerto
+            raise ErroTransitorio(motivo, retry_after)
         raise ErroFornecedor(motivo, resposta.status, tipo)
 
     # --- contagem --------------------------------------------------------------------------------------

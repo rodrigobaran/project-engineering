@@ -1,4 +1,4 @@
-<!-- mirror of orquestrador/README.md sha256:2f5b233210fda77c88c91ede014dfe1feb162e308d47978bc4803a639fa46897; edit the Portuguese source first -->
+<!-- mirror of orquestrador/README.md sha256:f02c563d05aada480bfcfca7e79435c0d34f7bb553cdd62a10bacdf683dc73f1; edit the Portuguese source first -->
 # Orchestrator
 
 The engine that takes a task from triage to merge, decided in ADR 0002
@@ -77,8 +77,9 @@ because that would trade quality for budget without anyone seeing it.
 | Situation | What happens |
 |---|---|
 | Valid response | The output comes back, and the real cost settles the reservation |
-| 408, 429 or 5xx answered by the vendor | Waits for `retry-after` (or `espera_padrao_s`) and tries again; on the second failure, goes to the substitute. Not billed |
-| Network drop or response that stops midway | Same rule, but counts the maximum (`incerto`): there is no way to know what was billed |
+| 429 or 529 (rate limit, overload) | Waits for `retry-after` (or `espera_padrao_s`) and tries again; on the second failure, goes to the substitute. Not billed |
+| 408, another 5xx, network drop or response that stops midway | Same rule, but counts the maximum (`incerto`): the request may have been processed, and there is no way to know what was billed |
+| Response without usage (`usage`) | The output comes back, and the maximum counts (`incerto`) |
 | `retry-after` above `espera_maxima_s` | Goes straight to the substitute, without waiting |
 | Refusal | Same rule as a transient error. The usage the vendor reports counts toward spending; with no usage, the maximum counts |
 | Output outside the schema | Tries again and then the substitute. The output is never repaired, and the bad one is paid for too |
@@ -108,8 +109,14 @@ response, the ledger is read again before retrying, so the same line is not writ
 in the ledger is an error: without the whole ledger, there is no way to know the spend.
 
 The day and the month are the reservation's, in UTC. The task ceiling reads the current month and the one
-before; a task that started earlier than that goes to the owner. An open reservation from the previous month
-also counts in the current month.
+before; a task that started earlier than that goes to the owner.
+
+**Month rollover.** The first reservation of a month writes a `virada` (rollover) line into the previous
+month's file, with that file's `sha`, and only then writes its own. After the rollover, the closed month
+accepts no reservation: a run whose clock is behind stops, instead of writing into the old month while another
+run already spends in the new one. The rollover carries forward the reservations still open, from any month,
+and the start of each recent task. An open reservation from an earlier month counts in the current month and
+blocks its task until it is closed.
 
 **What the owner closes by hand.** The vendor's console is the source of truth. An open reservation (the run
 stopped between the call and the settlement) is closed with a `liquidacao` line with result `manual` and the

@@ -75,8 +75,9 @@ porque isso trocaria qualidade por orçamento sem ninguém ver.
 | Situação | O que acontece |
 |---|---|
 | Resposta válida | Volta a saída, e o custo real liquida a reserva |
-| 408, 429 ou 5xx respondidos pelo fornecedor | Espera o `retry-after` (ou `espera_padrao_s`) e tenta de novo; na segunda falha, vai ao substituto. Não é cobrado |
-| Rede que cai ou resposta que para no meio | Mesma regra, mas conta o máximo (`incerto`): não há como saber o que foi cobrado |
+| 429 ou 529 (limite de taxa, sobrecarga) | Espera o `retry-after` (ou `espera_padrao_s`) e tenta de novo; na segunda falha, vai ao substituto. Não é cobrado |
+| 408, outro 5xx, rede que cai ou resposta que para no meio | Mesma regra, mas conta o máximo (`incerto`): o pedido pode ter sido processado, e não há como saber o que foi cobrado |
+| Resposta sem o uso (`usage`) | Volta a saída, e conta o máximo (`incerto`) |
 | `retry-after` acima de `espera_maxima_s` | Vai direto ao substituto, sem esperar |
 | Recusa | Mesma regra do erro transitório. O uso que o fornecedor informar entra no gasto; sem uso, conta o máximo |
 | Saída fora do schema | Tenta de novo e, depois, o substituto. A saída nunca é consertada, e a ruim também é paga |
@@ -106,7 +107,13 @@ livro é relido antes de tentar de novo, para não gravar a mesma linha duas vez
 erro: sem o livro inteiro, não há como saber o gasto.
 
 O dia e o mês são os da reserva, em UTC. O teto da tarefa lê o mês corrente e o anterior; tarefa que começou
-antes disso vai para o responsável. Reserva aberta do mês anterior conta também no mês corrente.
+antes disso vai para o responsável.
+
+**Virada do mês.** A primeira reserva de um mês grava uma linha `virada` no arquivo do mês anterior, com o
+`sha` dele, e só depois grava a própria. Depois da virada, o mês fechado não aceita reserva: uma execução com o
+relógio atrasado para, em vez de gravar no mês velho enquanto outra já gasta no novo. A virada leva adiante as
+reservas ainda abertas, de qualquer mês, e o início de cada tarefa recente. Reserva aberta de um mês anterior
+conta no mês corrente e bloqueia a sua tarefa até ser fechada.
 
 **O que o responsável fecha à mão.** O console do fornecedor é a fonte da verdade. Reserva aberta (a execução
 parou entre a chamada e a liquidação) fecha com uma linha `liquidacao` de resultado `manual` e o valor do

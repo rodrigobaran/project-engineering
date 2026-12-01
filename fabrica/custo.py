@@ -18,15 +18,22 @@ voltou, a liquidação é pelo máximo, com o resultado `incerto`; o responsáve
 console (linha `conciliacao`). Reserva aberta o responsável fecha à mão com uma liquidação `manual`.
 
 O dia e o mês são os da reserva, em UTC. O teto da tarefa lê o mês corrente e o anterior; tarefa que começou
-antes do mês anterior para e vai para o responsável. Reserva aberta do mês anterior conta também no mês
-corrente, até ser fechada. Linha ilegível no livro é erro, nunca é pulada: sem o livro inteiro, não há como
-saber quanto já se gastou.
+antes do mês anterior para e vai para o responsável. Linha ilegível no livro é erro, nunca é pulada: sem o
+livro inteiro, não há como saber quanto já se gastou.
+
+Virada do mês: a primeira reserva de um mês grava uma linha `virada` no arquivo do mês anterior, com o `sha`
+dele, antes de gravar a própria; depois da virada, aquele arquivo não aceita reserva. Sem isso, uma execução
+com o relógio ainda no mês anterior e outra já no mês novo gravariam em arquivos diferentes, cada uma com o seu
+`sha`, e passariam juntas do teto. A virada leva adiante as reservas que continuam abertas (de qualquer mês) e
+o dia em que começou cada tarefa vista no mês fechado e no anterior a ele. Reserva aberta de um mês anterior
+conta no mês corrente e bloqueia a sua tarefa até ser fechada.
 
 O que sobra: o custo máximo depende da contagem de entrada do fornecedor, que é estimativa. Quando o custo real
 passa do máximo, `chamada.py` registra e para, mas depois da cobrança.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import uuid
@@ -157,6 +164,11 @@ def _mes_anterior(instante: datetime) -> datetime:
     return datetime(i.year - 1, 12, 1, tzinfo=UTC) if i.month == 1 else datetime(i.year, i.month - 1, 1, tzinfo=UTC)
 
 
+def _inicio_do_mes(caminho: str) -> date:
+    ano, mes = caminho.removeprefix(f"{PASTA}/").removesuffix(".jsonl").split("-")
+    return date(int(ano), int(mes), 1)
+
+
 @dataclass(frozen=True)
 class Reserva:
     id: str
@@ -199,32 +211,65 @@ class Conciliacao:
     detalhe: str = ""
 
 
-_TIPOS = {"reserva": Reserva, "liquidacao": Liquidacao, "conciliacao": Conciliacao}
-_CAMPOS = {tipo: {f for f in classe.__dataclass_fields__} for tipo, classe in _TIPOS.items()}
+@dataclass(frozen=True)
+class Pendente:
+    """Reserva aberta levada de um mês para o seguinte pela virada."""
+
+    id: str
+    arquivo: str
+    tarefa: str
+    maximo_usd: Decimal
+
+
+@dataclass(frozen=True)
+class Virada:
+    """Fecha o mês: depois dela, o arquivo não aceita reserva, só liquidação e conciliação.
+
+    A primeira reserva de um mês grava a virada no arquivo do mês anterior, com o `sha` dele, antes de gravar
+    a própria. Assim uma execução atrasada (ainda no mês anterior) e uma adiantada (já no mês novo) não passam
+    juntas pelo teto: a escrita de uma muda o `sha` que a outra precisa. A virada leva adiante as reservas que
+    continuam abertas e o dia em que começou cada tarefa vista no mês fechado e no anterior a ele."""
+
+    id: str
+    em: datetime
+    abertas: tuple[Pendente, ...]
+    tarefas: tuple[tuple[str, date], ...]  # (tarefa, desde)
+
+    def desde(self, tarefa: str) -> date | None:
+        return dict(self.tarefas).get(tarefa)
+
+
+_TIPOS = {"reserva": Reserva, "liquidacao": Liquidacao, "conciliacao": Conciliacao, "virada": Virada}
+_CAMPOS = {tipo: set(classe.__dataclass_fields__) for tipo, classe in _TIPOS.items()}
 _DECIMAIS = {"maximo_usd", "custo_usd"}
 _INTEIROS = {"tentativa", "entrada", "saida", "cache_leitura", "cache_escrita"}
+_TEXTOS = ("id", "tarefa", "papel", "fornecedor", "modelo", "sha", "resultado", "detalhe", "arquivo")
+
+
+def _texto_json(valor):
+    if isinstance(valor, Decimal):
+        return str(valor)
+    if isinstance(valor, datetime):
+        return _utc(valor).isoformat()
+    if isinstance(valor, date):
+        return valor.isoformat()
+    return valor
 
 
 def _linha(tipo: str, objeto) -> str:
-    dados = asdict(objeto)
-    for chave, valor in dados.items():
-        if isinstance(valor, Decimal):
-            dados[chave] = str(valor)
-        elif isinstance(valor, datetime):
-            dados[chave] = _utc(valor).isoformat()
-        elif isinstance(valor, date):
-            dados[chave] = valor.isoformat()
+    if isinstance(objeto, Virada):
+        dados = {"id": objeto.id, "em": _texto_json(objeto.em),
+                 "abertas": [{k: _texto_json(v) for k, v in asdict(p).items()} for p in objeto.abertas],
+                 "tarefas": {t: d.isoformat() for t, d in objeto.tarefas}}
+    else:
+        dados = {k: _texto_json(v) for k, v in asdict(objeto).items()}
     dados["tipo"] = tipo
     return json.dumps(dados, ensure_ascii=False, sort_keys=True)
 
 
-def _objeto(dados: dict):
-    tipo = dados.pop("tipo", None)
-    if tipo not in _TIPOS:
-        raise ValueError(f"tipo desconhecido: {tipo!r}")
-    obrigatorios = {f for f, d in _TIPOS[tipo].__dataclass_fields__.items() if f != "detalhe"}
-    if not obrigatorios <= set(dados) <= _CAMPOS[tipo]:
-        raise ValueError(f"campos de {tipo}: esperava {sorted(_CAMPOS[tipo])}, veio {sorted(dados)}")
+def _campos_simples(dados: dict, obrigatorios: set[str], permitidos: set[str], onde: str) -> dict:
+    if not obrigatorios <= set(dados) <= permitidos:
+        raise ValueError(f"campos de {onde}: esperava {sorted(permitidos)}, veio {sorted(dados)}")
     for chave in _DECIMAIS & set(dados):
         if not isinstance(dados[chave], str):
             raise ValueError(f"{chave} precisa ser texto decimal")
@@ -234,21 +279,48 @@ def _objeto(dados: dict):
     for chave in _INTEIROS & set(dados):
         if not isinstance(dados[chave], int) or isinstance(dados[chave], bool) or dados[chave] < 0:
             raise ValueError(f"{chave} precisa ser inteiro não negativo")
-    for chave in ("em",):
-        instante = datetime.fromisoformat(dados[chave])
-        if instante.tzinfo is None:
-            raise ValueError("em sem fuso")
-        dados[chave] = instante.astimezone(UTC)
-    if "tarefa_desde" in dados:
-        dados["tarefa_desde"] = date.fromisoformat(dados["tarefa_desde"])
-    if "duracao_s" in dados and not isinstance(dados["duracao_s"], int | float):
-        raise ValueError("duracao_s precisa ser número")
-    for chave in ("id", "tarefa", "papel", "fornecedor", "modelo", "sha", "resultado", "detalhe"):
+    for chave in _TEXTOS:
         if chave in dados and not isinstance(dados[chave], str):
             raise ValueError(f"{chave} precisa ser texto")
+    if "em" in dados:
+        instante = datetime.fromisoformat(dados["em"])
+        if instante.tzinfo is None:
+            raise ValueError("em sem fuso")
+        dados["em"] = instante.astimezone(UTC)
+    if "tarefa_desde" in dados:
+        dados["tarefa_desde"] = date.fromisoformat(dados["tarefa_desde"])
+    duracao = dados.get("duracao_s", 0)
+    if not isinstance(duracao, int | float) or isinstance(duracao, bool):
+        raise ValueError("duracao_s precisa ser número")
+    return dados
+
+
+def _objeto(dados: dict):
+    tipo = dados.pop("tipo", None)
+    if tipo not in _TIPOS:
+        raise ValueError(f"tipo desconhecido: {tipo!r}")
+    if tipo == "virada":
+        _campos_simples(dados, _CAMPOS["virada"], _CAMPOS["virada"], "virada")
+        if not isinstance(dados["abertas"], list) or not isinstance(dados["tarefas"], dict):
+            raise ValueError("virada: abertas é lista e tarefas é objeto")
+        campos_p = set(Pendente.__dataclass_fields__)
+        abertas = tuple(Pendente(**_campos_simples(dict(p), campos_p, campos_p, "pendente"))
+                        if isinstance(p, dict) else _erro("pendente precisa ser objeto") for p in dados["abertas"])
+        tarefas = []
+        for tarefa, desde in sorted(dados["tarefas"].items()):
+            if not isinstance(desde, str):
+                raise ValueError("desde da tarefa precisa ser data")
+            tarefas.append((tarefa, date.fromisoformat(desde)))
+        return tipo, Virada(dados["id"], dados["em"], abertas, tuple(tarefas))
+    obrigatorios = {f for f in _TIPOS[tipo].__dataclass_fields__ if f != "detalhe"}
+    _campos_simples(dados, obrigatorios, _CAMPOS[tipo], tipo)
     if tipo == "liquidacao" and dados["resultado"] not in RESULTADOS:
         raise ValueError(f"resultado desconhecido: {dados['resultado']!r}")
     return tipo, _TIPOS[tipo](**dados)
+
+
+def _erro(motivo: str):
+    raise ValueError(motivo)
 
 
 @dataclass
@@ -259,6 +331,7 @@ class Mes:
     reservas: dict[str, Reserva] = field(default_factory=dict)
     liquidacoes: dict[str, Liquidacao] = field(default_factory=dict)
     conciliacoes: dict[str, Conciliacao] = field(default_factory=dict)
+    virada: Virada | None = None
 
     @classmethod
     def ler(cls, texto: str | None, caminho: str) -> Mes:
@@ -278,7 +351,13 @@ class Mes:
         return mes
 
     def _acrescentar(self, tipo: str, objeto) -> None:
-        if tipo == "reserva":
+        if tipo == "virada":
+            if self.virada is not None:
+                raise ValueError("segunda virada no mesmo mês")
+            self.virada = objeto
+        elif tipo == "reserva":
+            if self.virada is not None:
+                raise ValueError(f"reserva {objeto.id} depois da virada do mês")
             if objeto.id in self.reservas:
                 raise ValueError(f"reserva {objeto.id} repetida")
             if objeto.arquivo != self.caminho:
@@ -308,30 +387,22 @@ class Mes:
             return self.liquidacoes[id_].custo_usd
         return self.reservas[id_].maximo_usd
 
+    def pendentes(self) -> list[Pendente]:
+        return [Pendente(r.id, self.caminho, r.tarefa, r.maximo_usd) for r in self.reservas.values()
+                if self.aberta(r.id)]
+
+    def tarefas(self) -> dict[str, date]:
+        desde: dict[str, date] = {}
+        for r in self.reservas.values():
+            desde[r.tarefa] = min(desde.get(r.tarefa, r.tarefa_desde), r.tarefa_desde)
+        return desde
+
 
 @dataclass(frozen=True)
 class Gastos:
     tarefa: Decimal
     dia: Decimal
     mes: Decimal
-
-
-def _somar(atual: Mes, anterior: Mes, tarefa: str, dia: date) -> Gastos:
-    da_tarefa = do_dia = do_mes = Decimal(0)
-    for r in atual.reservas.values():
-        g = atual.gasto(r.id)
-        do_mes += g
-        if r.tarefa == tarefa:
-            da_tarefa += g
-        if r.em.date() == dia:
-            do_dia += g
-    for r in anterior.reservas.values():
-        g = anterior.gasto(r.id)
-        if r.tarefa == tarefa:
-            da_tarefa += g
-        if anterior.aberta(r.id):
-            do_mes += g
-    return Gastos(da_tarefa, do_dia, do_mes)
 
 
 def _novo_id() -> str:
@@ -347,25 +418,80 @@ class Livro:
         self.corridas = corridas
 
     def mes(self, instante: datetime) -> Mes:
-        caminho = arquivo_do_mes(instante)
-        texto, _ = self.armazem.ler(caminho)
-        return Mes.ler(texto, caminho)
+        return self._ler(arquivo_do_mes(instante))[2]
 
     def _ler(self, caminho: str) -> tuple[str | None, str | None, Mes]:
         texto, versao = self.armazem.ler(caminho)
         return texto, versao, Mes.ler(texto, caminho)
 
+    # --- leitura do que conta ------------------------------------------------------------------------
+
+    def _antigas(self, anterior: Mes) -> list[Pendente]:
+        """Reservas abertas de meses antes do anterior, levadas pela virada. Contam pelo máximo."""
+        if anterior.virada is None:
+            return []
+        return [p for p in anterior.virada.abertas if p.arquivo != anterior.caminho]
+
+    def _ainda_aberta(self, pendente: Pendente, cache: dict[str, Mes]) -> bool:
+        if pendente.arquivo not in cache:
+            cache[pendente.arquivo] = self._ler(pendente.arquivo)[2]
+        mes = cache[pendente.arquivo]
+        return pendente.id in mes.reservas and mes.aberta(pendente.id)
+
+    def _somar(self, atual: Mes, anterior: Mes, tarefa: str, dia: date) -> Gastos:
+        da_tarefa = do_dia = do_mes = Decimal(0)
+        for r in atual.reservas.values():
+            g = atual.gasto(r.id)
+            do_mes += g
+            if r.tarefa == tarefa:
+                da_tarefa += g
+            if r.em.date() == dia:
+                do_dia += g
+        for r in anterior.reservas.values():
+            g = anterior.gasto(r.id)
+            if r.tarefa == tarefa:
+                da_tarefa += g
+            if anterior.aberta(r.id):
+                do_mes += g
+        for p in self._antigas(anterior):  # contam pelo máximo até a próxima virada, o lado seguro
+            do_mes += p.maximo_usd
+        return Gastos(da_tarefa, do_dia, do_mes)
+
     def gastos(self, tarefa: str, instante: datetime) -> Gastos:
         instante = _utc(instante)
-        return _somar(self.mes(instante), self.mes(_mes_anterior(instante)), tarefa, instante.date())
+        return self._somar(self.mes(instante), self.mes(_mes_anterior(instante)), tarefa, instante.date())
 
-    def abertas(self, instante: datetime, tarefa: str | None = None) -> list[Reserva]:
-        """Reservas sem liquidação no mês de `instante` e no anterior."""
-        abertas = []
-        for mes in (self.mes(_mes_anterior(instante)), self.mes(instante)):
-            abertas += [r for r in mes.reservas.values()
-                        if mes.aberta(r.id) and (tarefa is None or r.tarefa == tarefa)]
-        return abertas
+    def abertas(self, instante: datetime, tarefa: str | None = None) -> list[Pendente]:
+        """Reservas sem liquidação: do mês de `instante`, do anterior e as que a virada trouxe de antes."""
+        instante = _utc(instante)
+        atual, anterior = self.mes(instante), self.mes(_mes_anterior(instante))
+        cache = {atual.caminho: atual, anterior.caminho: anterior}
+        todas = anterior.pendentes() + atual.pendentes()
+        todas += [p for p in self._antigas(anterior) if self._ainda_aberta(p, cache)]
+        return [p for p in todas if tarefa is None or p.tarefa == tarefa]
+
+    # --- virada --------------------------------------------------------------------------------------
+
+    def _fechar(self, caminho: str, texto: str | None, versao: str | None, mes: Mes, em: datetime) -> None:
+        """Grava a virada em `caminho` (o mês anterior ao corrente), com o `sha` lido.
+
+        Se o mês antes dele ainda não foi fechado (ninguém reservou no mês do meio), fecha esse primeiro: a
+        virada de um mês lê a do mês anterior a ele para levar adiante as reservas abertas."""
+        antes = arquivo_do_mes(_mes_anterior(datetime.combine(_inicio_do_mes(caminho), datetime.min.time(), UTC)))
+        texto_a, versao_a, mes_antes = self._ler(antes)
+        if mes_antes.virada is None and texto_a is not None:
+            self._fechar(antes, texto_a, versao_a, mes_antes, em)
+            texto_a, versao_a, mes_antes = self._ler(antes)
+        cache = {caminho: mes, antes: mes_antes}
+        abertas = mes.pendentes() + mes_antes.pendentes()
+        abertas += [p for p in self._antigas(mes_antes) if self._ainda_aberta(p, cache)]
+        tarefas = mes_antes.tarefas()
+        for tarefa, desde in mes.tarefas().items():
+            tarefas[tarefa] = min(tarefas.get(tarefa, desde), desde)
+        virada = Virada(self._novo_id(), _utc(em), tuple(abertas), tuple(sorted(tarefas.items())))
+        self._acrescentar(caminho, texto, versao, _linha("virada", virada), f"custo: virada de {caminho}")
+
+    # --- reserva e liquidação ------------------------------------------------------------------------
 
     def reservar(self, tetos: Tetos, *, em: datetime, tarefa: str, papel: str, fornecedor: str, modelo: str,
                  tentativa: int, maximo: Decimal, sha: str) -> Reserva:
@@ -374,26 +500,26 @@ class Livro:
             raise ErroCusto(f"custo máximo inválido: {maximo}")
         em = _utc(em)
         caminho = arquivo_do_mes(em)
-        anterior = arquivo_do_mes(_mes_anterior(em))
+        caminho_anterior = arquivo_do_mes(_mes_anterior(em))
         id_ = self._novo_id()
         for _ in range(self.corridas):
             texto, versao, atual = self._ler(caminho)
             if id_ in atual.reservas:  # uma escrita sem resposta tinha entrado
                 return atual.reservas[id_]
-            _, _, mes_anterior = self._ler(anterior)
-            da_tarefa = [r for m in (mes_anterior, atual) for r in m.reservas.values() if r.tarefa == tarefa]
-            for m in (mes_anterior, atual):
-                for r in m.reservas.values():
-                    if r.tarefa == tarefa and m.aberta(r.id):
-                        raise PrecisaResponsavel(
-                            f"tarefa {tarefa}: a reserva {r.id} ({r.papel}, {r.modelo}) está aberta. A chamada "
-                            "talvez tenha sido enviada; ela não é repetida às cegas. Feche a reserva à mão "
-                            "com o valor do console")
-            desde = min((r.tarefa_desde for r in da_tarefa), default=em.date())
-            if desde < _mes_anterior(em).date():
-                raise PrecisaResponsavel(f"tarefa {tarefa}: começou em {desde.isoformat()}, antes do mês "
-                                         "anterior; o teto da tarefa não tem como ser somado")
-            gastos = _somar(atual, mes_anterior, tarefa, em.date())
+            if atual.virada is not None:
+                raise ErroCusto(f"{caminho} já foi fechado por uma execução do mês seguinte: o relógio deste "
+                                "runner está atrasado. Nenhuma chamada foi feita")
+            texto_a, versao_a, anterior = self._ler(caminho_anterior)
+            if anterior.virada is None:
+                # Recusa ou resposta perdida: outro processo fechou, ou a nossa virada entrou. A volta seguinte
+                # relê os dois arquivos e decide.
+                with contextlib.suppress(VersaoDesatualizada, RespostaPerdida):
+                    self._fechar(caminho_anterior, texto_a, versao_a, anterior, em)
+                continue
+            self._conferir_tarefa(tarefa, atual, anterior, {caminho: atual, caminho_anterior: anterior})
+            desde = min(d for d in (atual.tarefas().get(tarefa), anterior.tarefas().get(tarefa),
+                                    anterior.virada.desde(tarefa), em.date()) if d is not None)
+            gastos = self._somar(atual, anterior, tarefa, em.date())
             for nome, gasto, teto in (("tarefa " + tarefa, gastos.tarefa, tetos.tarefa),
                                       ("dia " + em.date().isoformat(), gastos.dia, tetos.dia),
                                       (f"mês {em:%Y-%m}", gastos.mes, tetos.mes)):
@@ -402,8 +528,7 @@ class Livro:
                                        f"passa do teto de US$ {teto}")
             reserva = Reserva(id_, em, tarefa, desde, papel, fornecedor, modelo, tentativa, maximo, sha)
             try:
-                self._acrescentar(caminho, texto, versao, _linha("reserva", reserva),
-                                  f"custo: reserva {id_[:12]}")
+                self._acrescentar(caminho, texto, versao, _linha("reserva", reserva), f"custo: reserva {id_[:12]}")
                 return reserva
             except (VersaoDesatualizada, RespostaPerdida):
                 continue
@@ -412,6 +537,22 @@ class Livro:
             return atual.reservas[id_]
         raise ErroCusto(f"{caminho}: o livro mudou {self.corridas} vezes seguidas durante a reserva; "
                         "nenhuma chamada foi feita")
+
+    def _conferir_tarefa(self, tarefa: str, atual: Mes, anterior: Mes, cache: dict[str, Mes]) -> None:
+        """Reserva aberta da tarefa (de qualquer mês que a virada trouxe) ou tarefa que começou antes do mês
+        anterior: a tarefa vai para o responsável."""
+        abertas = [p for p in anterior.pendentes() + atual.pendentes() if p.tarefa == tarefa]
+        abertas += [p for p in self._antigas(anterior) if p.tarefa == tarefa and self._ainda_aberta(p, cache)]
+        if abertas:
+            p = abertas[0]
+            raise PrecisaResponsavel(f"tarefa {tarefa}: a reserva {p.id} ({p.arquivo}) está aberta. A chamada "
+                                     "talvez tenha sido enviada; ela não é repetida às cegas. Feche a reserva à "
+                                     "mão com o valor do console")
+        candidatos = [d for d in (atual.tarefas().get(tarefa), anterior.tarefas().get(tarefa),
+                                  anterior.virada.desde(tarefa) if anterior.virada else None) if d is not None]
+        if candidatos and min(candidatos) < _inicio_do_mes(anterior.caminho):
+            raise PrecisaResponsavel(f"tarefa {tarefa}: começou em {min(candidatos).isoformat()}, antes do mês "
+                                     "anterior; o teto da tarefa não tem como ser somado")
 
     def liquidar(self, reserva: Reserva, *, em: datetime, resultado: str, custo: Decimal, uso: Uso | None = None,
                  duracao_s: float = 0.0, detalhe: str = "") -> Liquidacao:

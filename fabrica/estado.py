@@ -123,8 +123,9 @@ class ArmazemGitHub:
         return cls(ambiente.get(VARIAVEL_REPO, "").strip(), ambiente.get(VARIAVEL_TOKEN, ""), transporte,
                    branch=ambiente.get(VARIAVEL_BRANCH, "").strip() or "main")
 
-    def _requisitar(self, metodo: str, caminho_api: str, corpo: dict | None = None):
-        cabecalhos = {"authorization": f"Bearer {self._token}", "accept": "application/vnd.github+json",
+    def _requisitar(self, metodo: str, caminho_api: str, corpo: dict | None = None,
+                    aceitar: str = "application/vnd.github+json"):
+        cabecalhos = {"authorization": f"Bearer {self._token}", "accept": aceitar,
                       "x-github-api-version": "2022-11-28", "user-agent": "fabrica-livro-de-custo"}
         dados = None
         if corpo is not None:
@@ -145,7 +146,9 @@ class ArmazemGitHub:
     def ler(self, caminho: str) -> tuple[str | None, str | None]:
         ref = urllib.parse.quote(self.branch, safe="")
         try:
-            status, dados = self._requisitar("GET", f"{self._conteudo(caminho)}?ref={ref}")
+            # `object`: o único formato com sha que a API aceita para arquivo acima de 1 MB.
+            status, dados = self._requisitar("GET", f"{self._conteudo(caminho)}?ref={ref}",
+                                             aceitar="application/vnd.github.object+json")
             if status == 404:
                 return None, None
             if status != 200 or not isinstance(dados, dict) or dados.get("type") != "file":

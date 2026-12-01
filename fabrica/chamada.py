@@ -68,7 +68,7 @@ class Pedido:
 @dataclass(frozen=True)
 class Resposta:
     saida: Any
-    uso: Uso
+    uso: Uso | None  # None: o fornecedor não informou o uso, e a chamada conta o máximo
 
 
 class ErroTransitorio(Exception):
@@ -96,9 +96,9 @@ class Recusa(Exception):
 
 
 class SaidaTruncada(Exception):
-    """A saída parou no limite pedido. Foi cobrada, e o uso vem junto."""
+    """A saída parou no limite pedido. Foi cobrada, e o uso vem junto (sem uso, conta o máximo)."""
 
-    def __init__(self, motivo: str, uso: Uso):
+    def __init__(self, motivo: str, uso: Uso | None):
         super().__init__(motivo)
         self.uso = uso
 
@@ -235,7 +235,7 @@ def chamar(pedido: Pedido, roteamento: Roteamento, cliente: Cliente, livro: Livr
                 continue
             except SaidaTruncada as e:
                 if reserva is not None:
-                    ctx.liquidar(modelo, reserva, "truncada", inicio, e.uso, detalhe=str(e))
+                    ctx.liquidar(modelo, reserva, "truncada", inicio, e.uso, e.uso is None, str(e))
                 raise
             except Exception as e:
                 if reserva is not None:
@@ -246,9 +246,11 @@ def chamar(pedido: Pedido, roteamento: Roteamento, cliente: Cliente, livro: Livr
             erros = esquema.validar(resposta.saida, pedido.schema) if pedido.schema is not None else []
             if erros:
                 motivo = f"saída fora do schema: {erros[0]}"
-                ctx.liquidar(modelo, reserva, "saida_invalida", inicio, resposta.uso, detalhe=erros[0])
+                ctx.liquidar(modelo, reserva, "saida_invalida", inicio, resposta.uso, resposta.uso is None,
+                             erros[0])
                 continue
-            custo = ctx.liquidar(modelo, reserva, "ok", inicio, resposta.uso)
+            custo = ctx.liquidar(modelo, reserva, "ok", inicio, resposta.uso, resposta.uso is None,
+                                 "" if resposta.uso is not None else "sem uso informado")
             return Resultado(modelo, resposta.saida, custo, tuple(ctx.motivos))
 
         ctx.motivos.append(f"{modelo.chave}: {motivo}")
