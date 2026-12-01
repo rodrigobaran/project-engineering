@@ -61,6 +61,9 @@ PORTOES = (
     "**/.devcontainer.json",
     "**/.envrc",  # o direnv roda ao entrar na pasta
     "**/.cargo/",  # config.toml troca o executável do build (rustc-wrapper), também na CI
+    "**/pnpm-workspace.yaml",  # aponta o pnpmfile para qualquer arquivo
+    "**/.rspec",  # --require carrega código de qualquer pasta
+    "**/.rspec-local",
     "**/.pnpmfile.cjs",  # roda JavaScript na instalação, mesmo com --ignore-scripts
     "**/.pnpmfile.mjs",
     "**/tox.ini",  # commands: o que a CI roda como teste
@@ -151,6 +154,8 @@ TESTES = (
     "**/*_test.py",
     "**/conftest.py",
     "**/*_test.go",
+    "**/spec/",
+    "**/*_spec.rb",
     "**/*.test.*",
     "**/*.spec.*",
     "**/*.t",

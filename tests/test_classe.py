@@ -58,7 +58,7 @@ class TestClasse(unittest.TestCase):
                   ".devcontainer/devcontainer.json", ".devcontainer.json", ".envrc", ".cargo/config.toml",
                   "crates/x/.cargo/config.toml", ".pnpmfile.cjs", "docs/.pnpmfile.mjs", "tox.ini", "docs/tox.ini",
                   "tox.toml", ".mvn/extensions.xml", "pytest.ini", "docs/.pytest.ini", "noxfile.py",
-                  "settings.gradle", "app/settings.gradle.kts"):
+                  "settings.gradle", "app/settings.gradle.kts", "pnpm-workspace.yaml", ".rspec"):
             self.assertEqual(self.c(m(f), VAZIO), "A", f)
 
     def test_vscode_que_nao_e_configuracao_nao_vira_a(self):
@@ -76,6 +76,11 @@ class TestClasse(unittest.TestCase):
                   "azure-pipelines.yml", "azure-pipelines-pr.yml", "Jenkinsfile", ".buildkite/pipeline.yml",
                   "bitbucket-pipelines.yml", ".travis.yml", ".woodpecker/ci.yml", ".woodpecker.yml"):
             self.assertEqual(self.c(m(f), VAZIO), "A", f)
+
+    def test_teste_do_rspec(self):
+        projeto_c = Projeto(nome="exemplo", modo="desenvolvimento", camada="web-marketing", classe_c=("spec/**",))
+        self.assertEqual(self.c(m("spec/model_spec.rb"), projeto_c), "B")
+        self.assertEqual(self.c([Mudanca("D", "spec/model_spec.rb")], projeto_c), "A")
 
     def test_teste_no_padrao_do_unittest(self):
         # O unittest descobre test*.py: testhealth.py é teste, mesmo em docs/.

@@ -17,7 +17,7 @@ leem, em qualquer pasta: `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE
 `.codex/`, `.gemini/` e `.cursor/`. Um `AGENTS.md` numa subpasta muda o comportamento do agente tanto quanto o da raiz; sem esta
 regra, ele seria C por ser `.md`. Também são portão, em qualquer pasta, os arquivos que o git ou a máquina de
 quem trabalha executam ou reinterpretam sozinhos (`.gitattributes`, `.gitmodules`, `.pre-commit-config.yaml`,
-`.husky/`, os `.json` de `.vscode/`, `*.code-workspace`, `.devcontainer/`, `.envrc`, `.cargo/`, `.pnpmfile.*`, `tox.ini`, `tox.toml`, `pytest.ini`, `noxfile.py`,
+`.husky/`, os `.json` de `.vscode/`, `*.code-workspace`, `.devcontainer/`, `.envrc`, `.cargo/`, `.pnpmfile.*`, `pnpm-workspace.yaml`, `.rspec`, `tox.ini`, `tox.toml`, `pytest.ini`, `noxfile.py`,
 `settings.gradle` e `.mvn/`) e a CI de outros serviços (`.gitlab-ci.yml`, `.circleci/`, `azure-pipelines*.yml`,
 `Jenkinsfile`, `.buildkite/`, `bitbucket-pipelines.yml`, `.travis.yml`, `.woodpecker/`). Uma pasta de
 portão vale também como a própria entrada: um link simbólico chamado `.claude` é portão.
@@ -35,7 +35,7 @@ Testes nunca são C: remover ou enfraquecer teste é a forma mais comum de um ag
 Editar um arquivo de teste é B, e o revisor procura enfraquecimento, mesmo dentro de `docs/` ou de um
 caminho C do projeto. **Remover ou mover** um arquivo de teste é A. Conta como teste o que o `unittest`
 descobre (`test*.py`), o que está em `tests/`, `test/`, `__tests__/` ou `e2e/`, e os nomes de teste de
-outras linguagens (`*_test.go`, `*.test.*`, `*.spec.*`). A precedência é: portão, gatilho de ADR, caminho A
+outras linguagens (`*_test.go`, `*.test.*`, `*.spec.*`, `spec/`, `*_spec.rb`). A precedência é: portão, gatilho de ADR, caminho A
 do projeto, teste, C, B.
 
 Na dúvida, o cálculo erra para cima:

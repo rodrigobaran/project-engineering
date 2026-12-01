@@ -1,4 +1,4 @@
-<!-- mirror of padrao/CLASSES.md sha256:6ca6544b56533dd410453a9b50b3cea9cff23adee85530a577b04cad40b1f9bf; edit the Portuguese source first -->
+<!-- mirror of padrao/CLASSES.md sha256:2869d521888fef790b58dec51e58c27434a7c63035051a8ba8cf14fcf7c285d3; edit the Portuguese source first -->
 # Risk classes
 
 The class decides whether Rodrigo is called in. That is why it is computed from the diff, by rule
@@ -19,7 +19,7 @@ in any folder: `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`
 this rule, it would be C for being `.md`. Also gates, in any folder, are the files that git or the
 developer's machine run or reinterpret on their own (`.gitattributes`, `.gitmodules`,
 `.pre-commit-config.yaml`, `.husky/`, the `.json` files in `.vscode/`, `*.code-workspace`, `.devcontainer/`,
-`.envrc`, `.cargo/`, `.pnpmfile.*`, `tox.ini`, `tox.toml`, `pytest.ini`, `noxfile.py`,
+`.envrc`, `.cargo/`, `.pnpmfile.*`, `pnpm-workspace.yaml`, `.rspec`, `tox.ini`, `tox.toml`, `pytest.ini`, `noxfile.py`,
 `settings.gradle` and `.mvn/`) and other
 services' CI (`.gitlab-ci.yml`, `.circleci/`,
 `azure-pipelines*.yml`, `Jenkinsfile`, `.buildkite/`, `bitbucket-pipelines.yml`, `.travis.yml`,
@@ -38,7 +38,7 @@ Tests are never C: removing or weakening a test is the most common way for an ag
 Editing a test file is B, and the reviewer looks for weakening, even inside `docs/` or a C path of the
 project. **Removing or moving** a test file is A. A test is what `unittest` discovers (`test*.py`), what
 is in `tests/`, `test/`, `__tests__/` or `e2e/`, and other languages' test names (`*_test.go`, `*.test.*`,
-`*.spec.*`). The precedence is: gate, ADR trigger, the project's A path, test, C, B.
+`*.spec.*`, `spec/`, `*_spec.rb`). The precedence is: gate, ADR trigger, the project's A path, test, C, B.
 
 When in doubt, the computation errs upward:
 - A patterns (gate, ADR trigger, the project's A path) match case-insensitively, because
