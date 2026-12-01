@@ -40,7 +40,9 @@ PORTOES = (
     "**/.cursor/",
     "**/.cursorrules",
     "**/.windsurfrules",
+    "**/.windsurf/",
     "**/.clinerules/",
+    "**/.vscode/",  # mcp.json, tasks.json e settings.json: o editor roda comando e servidor MCP dali
     "**/.mcp.json",  # servidores MCP: o agente passa a rodar o comando que estiver ali
     "CODEOWNERS",
     "docs/CODEOWNERS",
@@ -51,6 +53,10 @@ PORTOES = (
     "**/.gitmodules",  # o endereço de onde vem o código de um submódulo
     "**/.pre-commit-config.yaml",  # comandos que rodam a cada commit
     "**/.husky/",
+    "**/.devcontainer/",  # initializeCommand roda na máquina de quem abre o projeto
+    "**/.devcontainer.json",
+    "**/.envrc",  # o direnv roda ao entrar na pasta
+    "**/.cargo/",  # config.toml troca o executável do build (rustc-wrapper), também na CI
     # CI de outros serviços: o mesmo risco do `.github/`, para o projeto que usar um deles.
     "**/.gitlab-ci.yml",
     ".gitlab/",

@@ -52,6 +52,12 @@ class TestClasse(unittest.TestCase):
                   "pacote/.agents/config.toml", ".windsurfrules", ".clinerules", ".clinerules/regras.md"):
             self.assertEqual(self.c(m(f), VAZIO), "A", f)
 
+    def test_configuracao_que_o_editor_ou_o_build_executa_e_portao(self):
+        for f in (".windsurf/rules/revisao.md", ".vscode/mcp.json", ".vscode/tasks.json", "app/.vscode/settings.json",
+                  ".devcontainer/devcontainer.json", ".devcontainer.json", ".envrc", ".cargo/config.toml",
+                  "crates/x/.cargo/config.toml"):
+            self.assertEqual(self.c(m(f), VAZIO), "A", f)
+
     def test_link_com_o_nome_da_pasta_de_portao_e_portao(self):
         # Um link simbólico `.claude` (para docs/payload) é a entrada `.claude` no diff, sem barra.
         for f in (".claude", "sub/.claude", ".husky", ".github", ".fabrica", ".agents", ".gitlab", ".circleci"):
