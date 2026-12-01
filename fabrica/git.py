@@ -16,8 +16,11 @@ class ErroGit(RuntimeError):
 
 def rodar(raiz: Path, *args: str) -> str:
     comando = ["git", "-C", str(raiz), "-c", "color.ui=never", "-c", "log.showSignature=false", *args]
-    r = subprocess.run(comando, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape",
-                       check=False)
+    try:
+        r = subprocess.run(comando, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape",
+                           check=False)
+    except OSError as e:  # git fora do PATH, ou sem permissão para rodar
+        raise ErroGit(f"o git não pôde ser executado: {e}") from e
     if r.returncode != 0:
         raise ErroGit(f"git {args[0]} falhou ({r.returncode}): {r.stderr.strip()}")
     return r.stdout

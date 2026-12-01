@@ -102,10 +102,13 @@ def _escrever(alvo: Path, dados: bytes) -> None:
 
 
 def sha_da_fabrica(fabrica: Path = RAIZ_FABRICA) -> str:
-    r = subprocess.run(["git", "rev-parse", "HEAD"], cwd=fabrica, capture_output=True, text=True)
+    try:
+        r = subprocess.run(["git", "rev-parse", "HEAD"], cwd=fabrica, capture_output=True, text=True)
+        sujo = subprocess.run(["git", "status", "--porcelain"], cwd=fabrica, capture_output=True, text=True).stdout
+    except OSError as e:
+        raise ErroSincronizacao(f"o git não pôde ser executado: {e}") from e
     if r.returncode != 0:
         raise ErroSincronizacao("a fábrica precisa estar num repositório git com ao menos um commit")
-    sujo = subprocess.run(["git", "status", "--porcelain"], cwd=fabrica, capture_output=True, text=True).stdout
     if sujo.strip():
         raise ErroSincronizacao("a fábrica tem mudanças não commitadas; sincronizar assim não é reproduzível")
     return r.stdout.strip()
@@ -158,6 +161,22 @@ def sincronizar(destino: Path, sha: str | None = None, fabrica: Path = RAIZ_FABR
     return sorted(mapa)
 
 
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def _conferir_manifesto(esperados) -> None:
+    """O manifesto é um objeto de caminho relativo (com `/`, sem `..`) para sha256 em hexadecimal."""
+    if not isinstance(esperados, dict):
+        raise ErroSincronizacao(f"{PASTA}/{VERSAO} ilegível: 'arquivos' precisa ser um objeto")
+    for rel, sha in esperados.items():
+        partes = rel.split("/")
+        if (not rel or rel.startswith("/") or "\\" in rel or ":" in rel
+                or any(p in ("", ".", "..") for p in partes)):
+            raise ErroSincronizacao(f"{PASTA}/{VERSAO}: caminho fora de {PASTA}/: {rel!r}")
+        if not isinstance(sha, str) or not _SHA256.fullmatch(sha):
+            raise ErroSincronizacao(f"{PASTA}/{VERSAO}: sha256 inválido para {rel!r}")
+
+
 def conferir(destino: Path) -> Deriva:
     pasta = destino / PASTA
     _recusar_links(pasta, PASTA)
@@ -166,8 +185,9 @@ def conferir(destino: Path) -> Deriva:
         raise ErroSincronizacao(f"{PASTA}/{VERSAO} não existe: rode a sincronização da fábrica")
     try:
         esperados: dict[str, str] = json.loads(arquivo_versao.read_text(encoding="utf-8"))["arquivos"]
-    except (json.JSONDecodeError, KeyError, TypeError) as e:
+    except (json.JSONDecodeError, KeyError, TypeError, UnicodeDecodeError) as e:
         raise ErroSincronizacao(f"{PASTA}/{VERSAO} ilegível: {e}") from e
+    _conferir_manifesto(esperados)
 
     presentes = {
         p.relative_to(pasta).as_posix()

@@ -19,12 +19,18 @@
 
 Em `classe`, <projeto> é a raiz do repositório. Com --arquivos, cada arquivo conta como modificado:
 remoções e renames só aparecem com --base.
+
+Código de saída, igual em todo comando: 0 passou; 1 o check achou problema (deriva, violação, classe acima
+da declarada); 2 o comando não conseguiu conferir (argumento, arquivo ou git ausente, configuração ilegível,
+erro inesperado). A CI trata 1 e 2 como falha, mas só o 1 é um achado. Caractere que o terminal não
+consegue mostrar vira `?`, em vez de derrubar o comando.
 """
 from __future__ import annotations
 
 import argparse
 import os
 import sys
+import traceback
 from pathlib import Path
 
 from . import autoria, classe, dossie, envio, espelho, git, preco, projeto, roteamento, sincronizar, termos
@@ -297,6 +303,9 @@ def main(argv: list[str] | None = None) -> int:
     ct = sub.add_parser("contrato", help="chamada real e mínima à API do fornecedor (gasta menos de US$ 0,001)")
     ct.add_argument("fornecedor", choices=("anthropic",))
 
+    for fluxo in (sys.stdout, sys.stderr):  # no Windows, a saída redirecionada é cp1252
+        if hasattr(fluxo, "reconfigure"):
+            fluxo.reconfigure(errors="replace")
     a = ap.parse_args(argv)
     try:
         if a.comando == "sincronizar":
@@ -332,8 +341,12 @@ def main(argv: list[str] | None = None) -> int:
         print("OK: .fabrica/ igual à versão registrada")
         return 0
     except (projeto.ErroProjeto, sincronizar.ErroSincronizacao, classe.ErroClasse, git.ErroGit,
-            termos.ErroTermos, espelho.ErroEspelho, dossie.ErroDossie, preco.ErroPreco, ValueError) as e:
-        print(f"erro: {e}", file=sys.stderr)
+            termos.ErroTermos, espelho.ErroEspelho, dossie.ErroDossie, preco.ErroPreco, ValueError, OSError) as e:
+        print(f"erro: {_mostravel(str(e))}", file=sys.stderr)
+        return 2
+    except Exception as e:  # nunca 1: o 1 quer dizer que o check achou problema
+        traceback.print_exc(file=sys.stderr)
+        print(f"erro inesperado: {type(e).__name__}", file=sys.stderr)
         return 2
 
 
