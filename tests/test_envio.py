@@ -37,6 +37,7 @@ class TestEnvio(unittest.TestCase):
         self.escrever("README.md", "projeto\n")
         self.commit("base")
         self.base = self.sha("HEAD")
+        self.git("remote", "add", "origin", "https://exemplo.invalid/publico.git")
         self.git("update-ref", "refs/remotes/origin/main", self.base)  # o que o remoto já tem
         self.git("checkout", "-q", "-b", "trabalho")
 
@@ -56,9 +57,9 @@ class TestEnvio(unittest.TestCase):
         self.git("add", "-A")
         self.git("commit", "-q", "--allow-empty", "-m", mensagem)
 
-    def conferir(self, ref="refs/heads/trabalho", remoto=None):
-        envios = [(ref, self.sha("HEAD"), ref, remoto or "0" * 40)]
-        return envio.conferir(self.raiz, envios, self.lista)
+    def conferir(self, ref="refs/heads/trabalho", remoto=None, sha=None):
+        envios = [(ref, sha or self.sha("HEAD"), ref, remoto or "0" * 40)]
+        return envio.conferir(self.raiz, envios, self.lista, "origin")
 
     def test_termo_no_conteudo_de_um_commit_novo(self):
         self.escrever("docs/cliente.md", f"proposta para a {TERMO}\n")
@@ -78,10 +79,10 @@ class TestEnvio(unittest.TestCase):
         self.commit(f"feat: pedido da {TERMO}")
         lugares = sorted(a.onde for a in self.conferir(ref="refs/heads/padaria-exemplo"))
         self.assertIn("padaria exemplo.md", lugares)
-        self.assertTrue(any(x.startswith("mensagem do commit") for x in lugares))
-        self.assertNotIn("nome da branch", lugares)  # hífen no lugar do espaço: a regra é a do termos.py
+        self.assertTrue(any(x.startswith("commit ") for x in lugares))
+        self.assertNotIn("nome da ref", lugares)  # hífen no lugar do espaço: a regra é a do termos.py
         lugares = [a.onde for a in self.conferir(ref="refs/heads/Padaria Exemplo")]
-        self.assertIn("nome da branch", lugares)
+        self.assertIn("nome da ref", lugares)
 
     def test_o_que_o_remoto_ja_tem_nao_e_conferido_de_novo(self):
         self.escrever("velho.md", f"{TERMO}\n")
@@ -92,10 +93,35 @@ class TestEnvio(unittest.TestCase):
         self.assertEqual(self.conferir(remoto=self.sha("HEAD~1")), [])
         self.assertEqual(self.conferir(), [])  # branch nova: tudo que nenhuma ref remota alcança
 
-    def test_binario_nao_e_lido_como_texto(self):
+    def test_nul_no_comeco_nao_esconde_o_termo(self):
         self.escrever("imagem.bin", b"\0\1" + TERMO.encode())
         self.commit("imagem")
-        self.assertEqual(self.conferir(), [])
+        self.assertEqual([a.onde for a in self.conferir()], ["imagem.bin"])
+
+    def test_termo_no_nome_do_autor(self):
+        self.git("add", "-A")
+        subprocess.run(["git", "-C", str(self.raiz), "commit", "-q", "--allow-empty", "-m", "x"], check=True,
+                       capture_output=True, env=_ambiente(GIT_AUTHOR_NAME=TERMO))
+        self.assertTrue(any(a.onde.startswith("commit ") for a in self.conferir()))
+
+    def test_tag_anotada_com_termo_na_mensagem(self):
+        # A tag aponta para um commit que o remoto já tem; o objeto da tag é o que sobe.
+        self.git("tag", "-a", "v1", "-m", f"versão da {TERMO}", self.base)
+        achados = self.conferir(ref="refs/tags/v1", sha=self.sha("v1"))
+        self.assertEqual([a.onde[:3] for a in achados], ["tag"])
+
+    def test_commit_que_so_outro_remoto_tem_tambem_e_conferido(self):
+        self.escrever("privado.md", f"{TERMO}\n")
+        self.commit("só no remoto privado")
+        self.git("remote", "add", "privado", "https://exemplo.invalid/privado.git")
+        self.git("update-ref", "refs/remotes/privado/trabalho", self.sha("HEAD"))
+        self.assertEqual([a.onde for a in self.conferir()], ["privado.md"])
+
+    def test_submodulo_nao_derruba_e_o_nome_e_conferido(self):
+        sha = self.base
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{sha},padaria exemplo")
+        self.git("commit", "-q", "-m", "submódulo")
+        self.assertEqual([a.onde for a in self.conferir()], ["padaria exemplo"])
 
     def test_apagar_branch_remota_so_confere_o_nome(self):
         envios = [("(delete)", "0" * 40, "refs/heads/velha", self.base)]
@@ -162,7 +188,7 @@ class TestEnvio(unittest.TestCase):
     def test_git_push_de_verdade_e_barrado_pelo_gancho(self):
         remoto = Path(self.tmp.name) / "remoto.git"
         subprocess.run(["git", "init", "-q", "--bare", str(remoto)], check=True, capture_output=True, env=_ambiente())
-        self.git("remote", "add", "origin", str(remoto))
+        self.git("remote", "set-url", "origin", str(remoto))
         self.git("push", "-q", "origin", "main")
         self.git("config", "core.hooksPath", str(FABRICA / "ganchos").replace("\\", "/"))
         self.escrever("x.md", f"{TERMO}\n")

@@ -19,7 +19,7 @@ Este repositório é o portão dos outros: mudança aqui é sempre classe A e pr
 - Decisões em `docs/decisoes/`.
 - Antes de todo push, os termos proibidos: com o gancho ligado (`git config core.hooksPath ganchos`), o
   `git push` confere sozinho; sem ele (agente de nuvem), rode `python -m fabrica pre-push --base origin/main`
-  e não suba se ele falhar. A lista vem de `FABRICA_TERMOS_ARQUIVO` ou de `TERMOS_PROIBIDOS` no ambiente,
+  e suba só a branch atual (`git push origin HEAD`), nunca tag nem outra ref; não suba se ele falhar. A lista vem de `FABRICA_TERMOS_ARQUIVO` ou de `TERMOS_PROIBIDOS` no ambiente,
   nunca de um arquivo do repositório. Nunca escreva um termo da lista em arquivo, commit, branch ou PR.
 
 As regras para o software que a fábrica cria são outras e ficam em `padrao/`.
