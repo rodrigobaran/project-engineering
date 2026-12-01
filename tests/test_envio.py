@@ -218,6 +218,18 @@ class TestEnvio(unittest.TestCase):
         envios = [("refs/heads/trabalho", self.sha("HEAD"), "refs/heads/trabalho", "0" * 40)]
         self.assertEqual([a.onde for a in envio.conferir(self.raiz, envios, lista)], ["antigo.txt"])
 
+    def test_nome_de_arquivo_em_cp1252(self):
+        # O Windows não cria esse nome; o objeto é montado direto no índice, como viria de outro sistema.
+        lista = termos.carregar("Joãozinho")
+        blob = subprocess.run(["git", "-C", str(self.raiz), "hash-object", "-w", "--stdin"], input=b"limpo",
+                              capture_output=True, check=True).stdout.decode().strip()
+        indice = f"100644 {blob}\t".encode() + "pasta/joãozinho.txt".encode("cp1252") + b"\0"
+        subprocess.run(["git", "-C", str(self.raiz), "update-index", "--add", "-z", "--index-info"], input=indice,
+                       capture_output=True, check=True)
+        self.git("commit", "-q", "-m", "nome antigo")
+        envios = [("refs/heads/trabalho", self.sha("HEAD"), "refs/heads/trabalho", "0" * 40)]
+        self.assertEqual(len(envio.conferir(self.raiz, envios, lista)), 1)
+
     def test_entrada_do_gancho_e_utf8_mesmo_com_pagina_ansi(self):
         lista = Path(self.tmp.name) / "acento.txt"
         lista.write_text("Joãozinho\n", encoding="utf-8")  # em cp1252, o "ã" chegaria como "Ã£"

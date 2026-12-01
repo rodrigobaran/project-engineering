@@ -111,7 +111,7 @@ class _Leitor:
             raise git.ErroGit(f"git cat-file terminou com {self._p.returncode}")
 
 
-def _arquivos_do_commit(raiz: Path, commit: str) -> list[tuple[str, str | None]]:
+def _arquivos_do_commit(raiz: Path, commit: str) -> list[tuple[str, str, str | None]]:
     """(caminho, sha do blob) de cada arquivo que o commit cria ou muda, contra o primeiro pai (ou a raiz).
     Submódulo (modo 160000) volta sem blob: o commit dele não mora neste repositório; só o nome é conferido."""
     saida = _bytes(raiz, "diff-tree", "-r", "-z", "--root", "--no-commit-id", "--no-renames", "-m",
@@ -128,7 +128,7 @@ def _arquivos_do_commit(raiz: Path, commit: str) -> list[tuple[str, str | None]]
         if status == b"D":
             continue
         nome = caminho.decode("utf-8", "surrogateescape")
-        arquivos.append((nome, None if modo == b"160000" or set(blob) == {"0"} else blob))
+        arquivos.append((nome, _texto(caminho), None if modo == b"160000" or set(blob) == {"0"} else blob))
     return arquivos
 
 
@@ -141,7 +141,7 @@ def _conferir_arvore(raiz: Path, arvore: str, leitor: _Leitor, lista: list[str])
         meta, _, caminho = entrada.partition(b"\t")
         modo, tipo, sha = meta.split()
         nome = caminho.decode("utf-8", "surrogateescape")
-        achados += [Achado(nome, 0, a.termo) for a in termos.procurar(nome, nome, lista)]
+        achados += [Achado(nome, 0, a.termo) for a in _uma_vez(termos.procurar(nome, _texto(caminho), lista))]
         if tipo == b"blob" and modo != b"160000":
             _, conteudo = leitor.ler(sha.decode("ascii"))
             achados += _uma_vez(termos.procurar(nome, _texto(conteudo), lista))
@@ -204,8 +204,9 @@ def conferir(raiz: Path, envios: list[tuple[str, str, str, str]], lista: list[st
         for commit in commits:
             _, objeto = leitor.ler(commit)
             achados += _uma_vez(termos.procurar(f"commit {commit[:7]}", _texto(objeto), lista))
-            for caminho, blob in _arquivos_do_commit(raiz, commit):
-                achados += [Achado(caminho, 0, a.termo) for a in termos.procurar(caminho, caminho, lista)]
+            for caminho, nome_lido, blob in _arquivos_do_commit(raiz, commit):
+                # O nome também é lido em UTF-8 e cp1252: um nome herdado do Windows tem o acento num byte só.
+                achados += [Achado(caminho, 0, a.termo) for a in _uma_vez(termos.procurar(caminho, nome_lido, lista))]
                 if blob is None or blob in vistos:
                     continue
                 vistos.add(blob)
