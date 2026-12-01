@@ -144,7 +144,7 @@ def _conferir_arvore(raiz: Path, arvore: str, leitor: _Leitor, lista: list[str])
         achados += [Achado(nome, 0, a.termo) for a in termos.procurar(nome, nome, lista)]
         if tipo == b"blob" and modo != b"160000":
             _, conteudo = leitor.ler(sha.decode("ascii"))
-            achados += termos.procurar(nome, _texto(conteudo), lista)
+            achados += _uma_vez(termos.procurar(nome, _texto(conteudo), lista))
     return achados
 
 
@@ -190,11 +190,11 @@ def conferir(raiz: Path, envios: list[tuple[str, str, str, str]], lista: list[st
             alvo = sha_local
             tipo, dados = leitor.ler(alvo)
             while tipo == "tag":  # tag anotada: o objeto da tag também sobe
-                achados += termos.procurar(f"tag {alvo[:7]}", _texto(dados), lista)
+                achados += _uma_vez(termos.procurar(f"tag {alvo[:7]}", _texto(dados), lista))
                 alvo = dados.split(b"\n", 1)[0].removeprefix(b"object ").decode("ascii")
                 tipo, dados = leitor.ler(alvo)
             if tipo == "blob":  # `git push origin <blob>:refs/tags/x` publica o blob sozinho
-                achados += termos.procurar(f"blob {alvo[:7]}", _texto(dados), lista)
+                achados += _uma_vez(termos.procurar(f"blob {alvo[:7]}", _texto(dados), lista))
                 continue
             if tipo == "tree":
                 achados += _conferir_arvore(raiz, alvo, leitor, lista)
@@ -203,7 +203,7 @@ def conferir(raiz: Path, envios: list[tuple[str, str, str, str]], lista: list[st
         vistos: set[str] = set()
         for commit in commits:
             _, objeto = leitor.ler(commit)
-            achados += termos.procurar(f"commit {commit[:7]}", _texto(objeto), lista)
+            achados += _uma_vez(termos.procurar(f"commit {commit[:7]}", _texto(objeto), lista))
             for caminho, blob in _arquivos_do_commit(raiz, commit):
                 achados += [Achado(caminho, 0, a.termo) for a in termos.procurar(caminho, caminho, lista)]
                 if blob is None or blob in vistos:
