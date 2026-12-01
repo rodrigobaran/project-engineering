@@ -17,7 +17,8 @@ leem, em qualquer pasta: `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE
 `.codex/`, `.gemini/` e `.cursor/`. Um `AGENTS.md` numa subpasta muda o comportamento do agente tanto quanto o da raiz; sem esta
 regra, ele seria C por ser `.md`. Também são portão, em qualquer pasta, os arquivos que o git ou a máquina de
 quem trabalha executam ou reinterpretam sozinhos (`.gitattributes`, `.gitmodules`, `.pre-commit-config.yaml`,
-`.husky/`, os `.json` de `.vscode/`, `*.code-workspace`, `.devcontainer/`, `.envrc`, `.cargo/`, `.pnpmfile.*`, `tox.ini`, `tox.toml` e `.mvn/`) e a CI de outros serviços (`.gitlab-ci.yml`, `.circleci/`, `azure-pipelines*.yml`,
+`.husky/`, os `.json` de `.vscode/`, `*.code-workspace`, `.devcontainer/`, `.envrc`, `.cargo/`, `.pnpmfile.*`, `tox.ini`, `tox.toml`, `pytest.ini`, `noxfile.py`,
+`settings.gradle` e `.mvn/`) e a CI de outros serviços (`.gitlab-ci.yml`, `.circleci/`, `azure-pipelines*.yml`,
 `Jenkinsfile`, `.buildkite/`, `bitbucket-pipelines.yml`, `.travis.yml`, `.woodpecker/`). Uma pasta de
 portão vale também como a própria entrada: um link simbólico chamado `.claude` é portão.
 

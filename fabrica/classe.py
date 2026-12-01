@@ -64,6 +64,11 @@ PORTOES = (
     "**/.pnpmfile.cjs",  # roda JavaScript na instalação, mesmo com --ignore-scripts
     "**/.pnpmfile.mjs",
     "**/tox.ini",  # commands: o que a CI roda como teste
+    "**/pytest.ini",  # addopts -p carrega um plugin de qualquer pasta
+    "**/.pytest.ini",
+    "**/noxfile.py",
+    "**/settings.gradle",  # plugins avaliados antes do build.gradle
+    "**/settings.gradle.kts",
     "**/tox.toml",
     "**/.mvn/",  # extensions.xml carrega extensão no build do Maven
     # CI de outros serviços: o mesmo risco do `.github/`, para o projeto que usar um deles.

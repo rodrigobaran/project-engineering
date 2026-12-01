@@ -57,7 +57,8 @@ class TestClasse(unittest.TestCase):
                   ".vscode", "projeto.code-workspace", "docs/projeto.code-workspace",
                   ".devcontainer/devcontainer.json", ".devcontainer.json", ".envrc", ".cargo/config.toml",
                   "crates/x/.cargo/config.toml", ".pnpmfile.cjs", "docs/.pnpmfile.mjs", "tox.ini", "docs/tox.ini",
-                  "tox.toml", ".mvn/extensions.xml"):
+                  "tox.toml", ".mvn/extensions.xml", "pytest.ini", "docs/.pytest.ini", "noxfile.py",
+                  "settings.gradle", "app/settings.gradle.kts"):
             self.assertEqual(self.c(m(f), VAZIO), "A", f)
 
     def test_vscode_que_nao_e_configuracao_nao_vira_a(self):
