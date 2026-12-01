@@ -91,6 +91,22 @@ class TestAutoria(unittest.TestCase):
         [v] = self.v(c)
         self.assertIn("Co-authored-by", v.motivo)
 
+    def test_trailer_com_dois_emails_falha(self):
+        # O primeiro e-mail é da lista, mas a ferramenta que mostra coautor lê o segundo.
+        msg = f"feat: x\n\nCo-authored-by: <{PESSOA}> Claude <noreply@anthropic.com>\n"
+        self.assertEqual(len(self.v(commit(mensagem=msg))), 1)
+
+    def test_trailer_humano_dobrado_passa_e_o_de_agente_dobrado_falha(self):
+        self.assertEqual(self.v(commit(mensagem=f"feat: x\n\nCo-authored-by: Pessoa\n <{PESSOA}>\n")), [])
+        dobrado = "feat: x\n\nCo-authored-by: Pessoa\n <noreply@anthropic.com>\n"
+        self.assertEqual(len(self.v(commit(mensagem=dobrado))), 1)
+        escondido = f"feat: x\n\nCo-authored-by: <{PESSOA}>\n Claude <noreply@anthropic.com>\n"
+        self.assertEqual(len(self.v(commit(mensagem=escondido))), 1)
+
+    def test_rodape_citado_e_exemplo_nao_marca(self):
+        self.assertEqual(self.v(commit(mensagem="docs: rodapés proibidos\n\n> Generated with Codex\n")), [])
+        self.assertEqual(len(self.v(commit(mensagem="feat: x\n\n- Generated with Codex\n"))), 1)
+
     def test_trailer_repetido_conta_uma_vez(self):
         trailer = "Co-authored-by: Agente <agente@exemplo.invalid>\n"
         c = Commit("a" * 40, "Pessoa", PESSOA, "Pessoa", PESSOA, "feat: x\n\n" + trailer, trailer)
