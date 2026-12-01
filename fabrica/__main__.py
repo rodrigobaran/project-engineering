@@ -303,10 +303,13 @@ def main(argv: list[str] | None = None) -> int:
     ct = sub.add_parser("contrato", help="chamada real e mínima à API do fornecedor (gasta menos de US$ 0,001)")
     ct.add_argument("fornecedor", choices=("anthropic",))
 
-    for fluxo in (sys.stdout, sys.stderr):  # no Windows, a saída redirecionada é cp1252
-        if hasattr(fluxo, "reconfigure"):
-            fluxo.reconfigure(errors="replace")
-    a = ap.parse_args(argv)
+    try:
+        for fluxo in (sys.stdout, sys.stderr):  # no Windows, a saída redirecionada é cp1252
+            if hasattr(fluxo, "reconfigure"):
+                fluxo.reconfigure(errors="replace")
+    except (ValueError, OSError):  # saída fechada: não há onde escrever o erro
+        return 2
+    a = ap.parse_args(argv)  # argumento inválido: o argparse sai com 2
     try:
         if a.comando == "sincronizar":
             escritos = sincronizar.sincronizar(a.projeto)

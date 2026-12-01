@@ -31,8 +31,8 @@ def anthropic(ambiente: Mapping[str, str] | None = None, transporte: Transporte 
     try:
         cliente = ClienteAnthropic.do_ambiente(ambiente, transporte)
     except ErroFornecedor as e:
-        print(f"contrato anthropic: FALHOU: {e}", file=sys.stderr)
-        return 1
+        print(f"contrato anthropic: não rodou: {e}", file=sys.stderr)
+        return 2  # sem chave, nada foi conferido: não é falha do contrato
     pedido = chamada.Pedido(
         tarefa="contrato-anthropic", papel="triagem", sha=ambiente.get("GITHUB_SHA", "local"),
         tokens_entrada=100, max_saida=1024, esforco="low", schema=SCHEMA,

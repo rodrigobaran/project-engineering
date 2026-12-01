@@ -446,9 +446,11 @@ class TestContrato(unittest.TestCase):
             self.assertEqual(contrato.anthropic({"ANTHROPIC_API_KEY": "k"}, t), 1)
         self.assertIn("FALHOU: ErroFornecedor: HTTP 401 authentication_error", erro.getvalue())
 
-    def test_contrato_sem_chave_reprova_sem_chamar(self):
+    def test_contrato_sem_chave_nao_roda_e_nao_chama(self):
+        t = TransporteFalso()
         with redirect_stderr(StringIO()):
-            self.assertEqual(contrato.anthropic({}, TransporteFalso()), 1)
+            self.assertEqual(contrato.anthropic({}, t), 2)  # nada foi conferido: 2, não 1
+        self.assertEqual(t.requisicoes, [])
 
 if __name__ == "__main__":
     unittest.main()

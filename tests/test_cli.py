@@ -43,6 +43,15 @@ class TestGitAusente(unittest.TestCase):
         self.assertEqual(codigo, 2)
         self.assertIn("o git não pôde ser executado", erro)
 
+    def test_git_status_que_falha_nao_passa_como_limpo(self):
+        def rodar_git(comando, **_):
+            codigo = 128 if "status" in comando else 0
+            return mock.Mock(returncode=codigo, stdout="" if codigo else "abc\n", stderr="index corrompido")
+
+        with mock.patch("subprocess.run", side_effect=rodar_git), \
+                self.assertRaisesRegex(sincronizar.ErroSincronizacao, "git status falhou"):
+            sincronizar.sha_da_fabrica()
+
     def test_sincronizar_sem_git_e_erro_de_sincronizacao(self):
         with mock.patch("subprocess.run", side_effect=FileNotFoundError(2, "sem git")), \
                 self.assertRaisesRegex(sincronizar.ErroSincronizacao, "git"):
@@ -94,6 +103,22 @@ class TestSaidaCp1252(unittest.TestCase):
                 terminal.flush()
         self.assertEqual(codigo, 0)  # documentação: classe C, nada acima da declarada
         self.assertIn(b"docs/a?b.md", bruto.getvalue())
+
+
+class TestContrato(unittest.TestCase):
+    def test_sem_chave_e_2(self):
+        from fabrica import contrato
+        with redirect_stderr(StringIO()) as erro:
+            self.assertEqual(contrato.anthropic({}), 2)
+        self.assertIn("não rodou", erro.getvalue())
+
+
+class TestSaidaFechada(unittest.TestCase):
+    def test_saida_fechada_e_2_sem_traceback(self):
+        fechada = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        fechada.close()
+        with mock.patch.object(sys, "stdout", fechada):
+            self.assertEqual(main(["roteamento"]), 2)
 
 
 class TestErroInesperado(unittest.TestCase):

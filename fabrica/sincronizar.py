@@ -104,12 +104,14 @@ def _escrever(alvo: Path, dados: bytes) -> None:
 def sha_da_fabrica(fabrica: Path = RAIZ_FABRICA) -> str:
     try:
         r = subprocess.run(["git", "rev-parse", "HEAD"], cwd=fabrica, capture_output=True, text=True)
-        sujo = subprocess.run(["git", "status", "--porcelain"], cwd=fabrica, capture_output=True, text=True).stdout
+        status = subprocess.run(["git", "status", "--porcelain"], cwd=fabrica, capture_output=True, text=True)
     except OSError as e:
         raise ErroSincronizacao(f"o git não pôde ser executado: {e}") from e
     if r.returncode != 0:
         raise ErroSincronizacao("a fábrica precisa estar num repositório git com ao menos um commit")
-    if sujo.strip():
+    if status.returncode != 0:  # índice corrompido, por exemplo: sem status, não há como saber se está limpa
+        raise ErroSincronizacao(f"git status falhou ({status.returncode}) na fábrica: {status.stderr.strip()}")
+    if status.stdout.strip():
         raise ErroSincronizacao("a fábrica tem mudanças não commitadas; sincronizar assim não é reproduzível")
     return r.stdout.strip()
 
