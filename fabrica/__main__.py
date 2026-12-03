@@ -245,6 +245,23 @@ def _roteamento(a: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    codigo = _executar(argv)
+    # A saída redirecionada guarda o texto num buffer: o disco cheio só aparece aqui, no fim. Sem isto, o
+    # encerramento do Python tentaria de novo e sairia com 120. O texto que não coube se perde (o Python ainda
+    # avisa disso ao descartá-lo); o código 2 diz que a saída não é confiável.
+    for nome in ("stdout", "stderr"):
+        fluxo = getattr(sys, nome)
+        try:
+            if fluxo is not None and not fluxo.closed:
+                fluxo.flush()
+        except (ValueError, OSError) as e:
+            setattr(sys, nome, None)
+            _avisar(f"erro: a saída ({nome}) não pôde ser escrita: {e}")
+            codigo = 2
+    return codigo
+
+
+def _executar(argv: list[str] | None) -> int:
     ap = argparse.ArgumentParser(prog="fabrica")
     sub = ap.add_subparsers(dest="comando", required=True)
 
@@ -358,6 +375,8 @@ def main(argv: list[str] | None = None) -> int:
 
 def _avisar(texto: str | None) -> None:
     """Escreve no stderr; None escreve o traceback. Com o stderr fechado, não há onde: o código 2 basta."""
+    if sys.stderr is None:
+        return
     try:
         if texto is None:
             traceback.print_exc(file=sys.stderr)

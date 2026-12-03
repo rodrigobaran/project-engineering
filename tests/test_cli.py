@@ -1,10 +1,13 @@
 """Código de saída uniforme da linha de comando: 0 passou, 1 achou problema, 2 não conseguiu conferir."""
 import io
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import UTC, datetime
 from io import StringIO
 from pathlib import Path
 from unittest import mock
@@ -115,11 +118,51 @@ class TestContrato(unittest.TestCase):
                     redirect_stderr(StringIO()), redirect_stdout(StringIO()):
                 self.assertEqual(contrato.anthropic({"ANTHROPIC_API_KEY": "k"}), codigo)
 
+    def test_precisa_humano_depois_de_respostas_da_api_e_1(self):
+        # Duas saídas fora do schema (ou recusas, ou 529) acabam em PrecisaHumano, mas a API respondeu: é falha
+        # do contrato. Sem resposta nenhuma (preço vencido), continua 2.
+        from decimal import Decimal
+        from fabrica import chamada, contrato
+
+        def falso(resultado, detalhe=""):
+            def chamar(pedido, rota, cliente, livro, tetos):
+                agora = datetime.now(UTC)
+                r = livro.reservar(tetos, em=agora, tarefa=pedido.tarefa, papel=pedido.papel, fornecedor="anthropic",
+                                   modelo="haiku-5-5", tentativa=1, maximo=Decimal("0.001"), sha="local")
+                livro.liquidar(r, em=agora, resultado=resultado, custo=Decimal("0.0001"), detalhe=detalhe)
+                raise chamada.PrecisaHumano("triagem", ["haiku-5-5: saída fora do schema"])
+            return chamar
+
+        for resultado, detalhe, codigo in (("saida_invalida", "", 1), ("recusa", "", 1), ("transitorio", "HTTP 529", 1),
+                                           ("transitorio", "rede: caiu", 2)):
+            with self.subTest(resultado=resultado, detalhe=detalhe), \
+                    mock.patch.object(chamada, "chamar", side_effect=falso(resultado, detalhe)), \
+                    redirect_stderr(StringIO()), redirect_stdout(StringIO()):
+                self.assertEqual(contrato.anthropic({"ANTHROPIC_API_KEY": "k"}), codigo)
+
     def test_sem_chave_e_2(self):
         from fabrica import contrato
         with redirect_stderr(StringIO()) as erro:
             self.assertEqual(contrato.anthropic({}), 2)
         self.assertIn("não rodou", erro.getvalue())
+
+
+class TestSaidaQueFalhaNoFim(unittest.TestCase):
+    def test_disco_cheio_no_fim_e_2_sem_traceback(self):
+        # A saída redirecionada guarda o texto num buffer; o erro de escrita só aparece no flush do fim.
+        programa = (
+            "import io, sys\n"
+            "class Cheio(io.RawIOBase):\n"
+            "    def writable(self): return True\n"
+            "    def write(self, b): raise OSError(28, 'disco cheio')\n"
+            "sys.stdout = io.TextIOWrapper(io.BufferedWriter(Cheio()), encoding='utf-8')\n"
+            "from fabrica.__main__ import main\n"
+            "raise SystemExit(main(['roteamento']))\n")
+        r = subprocess.run([sys.executable, "-c", programa], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", cwd=Path(__file__).resolve().parent.parent, check=False,
+                           env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+        self.assertEqual(r.returncode, 2, r.stderr)  # não 120, o código do Python quando o flush final falha
+        self.assertIn("erro: a saída (stdout) não pôde ser escrita", r.stderr)
 
 
 class TestSaidaFechada(unittest.TestCase):

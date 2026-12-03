@@ -28,9 +28,20 @@ FALHAS_DO_CONTRATO = (ErroFornecedor, chamada.ErroTransitorio, chamada.Recusa, c
                       ErroCusto, TetoAtingido, RedirecionamentoRecusado)
 
 
-def _conferiu(falha: Exception) -> bool:
-    """A falha diz algo da API? `PrecisaHumano` (nenhum modelo chamado, por preço vencido ou falta de
-    cliente) e a rede que nem abriu não dizem."""
+# Resultados no livro que só existem se a API respondeu. `transitorio` conta quando não é a rede (um 529).
+_RESPONDEU = frozenset({"ok", "recusa", "saida_invalida", "truncada", "acima_do_maximo"})
+
+
+def _api_respondeu(liquidacoes: list) -> bool:
+    return any(liq.resultado in _RESPONDEU or (liq.resultado == "transitorio" and not liq.detalhe.startswith("rede:"))
+               for liq in liquidacoes)
+
+
+def _conferiu(falha: Exception, respondeu: bool) -> bool:
+    """A falha diz algo da API? `PrecisaHumano` diz quando veio depois de respostas da API (duas saídas fora do
+    schema, recusas, 529); sem resposta nenhuma (preço vencido, rede que nem abriu), não diz."""
+    if isinstance(falha, chamada.PrecisaHumano):
+        return respondeu
     if not isinstance(falha, FALHAS_DO_CONTRATO):
         return False
     return not (isinstance(falha, chamada.ErroTransitorio) and str(falha).startswith("rede:"))
@@ -59,6 +70,7 @@ def anthropic(ambiente: Mapping[str, str] | None = None, transporte: Transporte 
         else:
             falha = None
         fim = datetime.now(UTC)
+        liquidacoes = []
         for instante in [inicio] if (inicio.year, inicio.month) == (fim.year, fim.month) else [inicio, fim]:
             mes = livro.mes(instante)
             for reserva in mes.reservas.values():
@@ -67,12 +79,13 @@ def anthropic(ambiente: Mapping[str, str] | None = None, transporte: Transporte 
                     linha = (f"{reserva.modelo} tentativa {reserva.tentativa}: reserva aberta, "
                              f"máximo US$ {reserva.maximo_usd}")
                 else:
+                    liquidacoes.append(liq)
                     linha = (f"{reserva.modelo} tentativa {reserva.tentativa}: {liq.resultado}; entrada {liq.entrada}, "
                              f"saída {liq.saida}, cache {liq.cache_leitura}+{liq.cache_escrita}; US$ {liq.custo_usd} "
                              f"(máximo {reserva.maximo_usd}); {liq.duracao_s} s {liq.detalhe}")
                 print(linha.rstrip())
     if falha is not None:
-        if not _conferiu(falha):  # disco, rede, preço vencido, erro inesperado: a API não foi conferida
+        if not _conferiu(falha, _api_respondeu(liquidacoes)):  # disco, rede, preço vencido, inesperado
             if not isinstance(falha, FALHAS_DO_CONTRATO + (chamada.PrecisaHumano, OSError)):
                 traceback.print_exception(falha, file=sys.stderr)
             print(f"contrato anthropic: não rodou: {type(falha).__name__}: {falha}", file=sys.stderr)
