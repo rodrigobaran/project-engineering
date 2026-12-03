@@ -177,6 +177,16 @@ class TestSaidaQueFalhaNoFim(unittest.TestCase):
         self.assertIn("erro: a saída (stdout) não pôde ser escrita", r.stderr)
 
 
+class TestSurrogateIsolado(unittest.TestCase):
+    def test_caminho_com_surrogate_isolado_e_2_sem_traceback(self):
+        # No Windows, o argv pode trazer U+D800 sozinho; o surrogateescape não o aceita, e a mensagem de erro
+        # derrubava o próprio tratamento de erro (traceback e 1).
+        with redirect_stderr(StringIO()) as erro, redirect_stdout(StringIO()):
+            self.assertEqual(main(["classe", "nao\ud800existe", "--arquivos", "a.md"]), 2)
+        self.assertIn("erro:", erro.getvalue())
+        self.assertNotIn("Traceback", erro.getvalue())
+
+
 class TestHelpComDiscoCheio(unittest.TestCase):
     def test_help_com_disco_cheio_e_2(self):
         # O argparse sai sozinho no --help, antes do fim do main: o flush protegido vale também aí.

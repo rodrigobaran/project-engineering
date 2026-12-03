@@ -39,7 +39,10 @@ from .padroes import normalizar
 
 def _mostravel(caminho: str) -> str:
     """Nome de arquivo que não é UTF-8 vira texto imprimível em vez de derrubar a saída."""
-    return caminho.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    try:
+        return caminho.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    except UnicodeEncodeError:  # surrogate isolado fora do surrogateescape (U+D800 vindo do argv no Windows)
+        return caminho.encode("utf-8", "replace").decode("utf-8")
 
 
 def _classe(a: argparse.Namespace) -> int:
