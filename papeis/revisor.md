@@ -35,7 +35,7 @@ Codex CLI, na máquina do responsável, com este papel como pedido:
 
    ```
    codex exec -s read-only --ephemeral --skip-git-repo-check -C <cópia> \
-     --output-schema <schema> -o revisao.json - < pedido.md
+     --output-schema <schema> -o revisao.json - < <cópia>/pedido.md
    ```
 4. **No PR**, um comentário com o JSON: revisor (Codex CLI e o modelo), SHA, achados e conclusão.
 

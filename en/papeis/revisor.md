@@ -1,4 +1,4 @@
-<!-- mirror of papeis/revisor.md sha256:b90a623f8320bb5e6a0c133af6ac5063491ae8d6e8964060d9582b57d73c66b0; edit the Portuguese source first -->
+<!-- mirror of papeis/revisor.md sha256:15c10e4fba05ecd8671bc8912ab62247e7545746f0b17753285b1e55c46b9396; edit the Portuguese source first -->
 # Role: independent reviewer
 
 Class A: a vendor different from the author's. Class B: another model, and another vendor if it touches a critical flow
@@ -36,7 +36,7 @@ through the Codex CLI, on the owner's machine, with this role as the request:
 
    ```
    codex exec -s read-only --ephemeral --skip-git-repo-check -C <copy> \
-     --output-schema <schema> -o revisao.json - < pedido.md
+     --output-schema <schema> -o revisao.json - < <copy>/pedido.md
    ```
 4. **In the PR**, a comment with the JSON: reviewer (Codex CLI and the model), SHA, findings and conclusion.
 
