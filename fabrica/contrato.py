@@ -29,24 +29,35 @@ FALHAS_DO_CONTRATO = (ErroFornecedor, chamada.ErroTransitorio, chamada.Recusa, c
 
 
 class _Registro:
-    """Anota se alguma requisição teve resposta HTTP. É o que separa "a API respondeu errado" (1) de "nada foi
-    conferido" (2), inclusive na contagem de tokens e em respostas que o livro registra como incertas."""
+    """Anota se alguma resposta HTTP veio com status de erro, inclusive na contagem de tokens (que acontece
+    antes de qualquer reserva) e no 500 que o livro registra como incerto. Uma contagem com 200 seguida de rede
+    caída não anota nada: a API não respondeu errado."""
 
     def __init__(self, interno: Transporte):
         self.interno = interno
-        self.respondeu = False
+        self.status_de_erro = False
 
     def enviar(self, requisicao: Requisicao) -> RespostaHttp:
         resposta = self.interno.enviar(requisicao)
-        self.respondeu = True
+        if resposta.status >= 300:
+            self.status_de_erro = True
         return resposta
 
 
-def _conferiu(falha: Exception, respondeu: bool) -> bool:
-    """A falha diz algo da API? `PrecisaHumano` diz quando veio depois de alguma resposta HTTP (saídas fora do
-    schema, recusas, 529 na contagem, 500); sem resposta nenhuma (preço vencido, rede), não diz."""
+# Resultados no livro que só existem quando a API respondeu à mensagem (com 200): saída fora do schema, recusa,
+# corte por limite. `transitorio`, `incerto` e `erro` ficam de fora: podem ser a rede.
+_RESPOSTA_DA_API = frozenset({"ok", "recusa", "saida_invalida", "truncada", "acima_do_maximo"})
+
+
+def _api_errou(registro: _Registro, liquidacoes: list) -> bool:
+    return registro.status_de_erro or any(liq.resultado in _RESPOSTA_DA_API for liq in liquidacoes)
+
+
+def _conferiu(falha: Exception, api_errou: bool) -> bool:
+    """A falha diz algo da API? `PrecisaHumano` diz quando a API respondeu errado no caminho (status de erro,
+    saídas fora do schema, recusas); sem isso (preço vencido, rede, contagem boa e rede caída), não diz."""
     if isinstance(falha, chamada.PrecisaHumano):
-        return respondeu
+        return api_errou
     if not isinstance(falha, FALHAS_DO_CONTRATO):
         return False
     return not (isinstance(falha, chamada.ErroTransitorio) and str(falha).startswith("rede:"))
@@ -76,6 +87,7 @@ def anthropic(ambiente: Mapping[str, str] | None = None, transporte: Transporte 
         else:
             falha = None
         fim = datetime.now(UTC)
+        liquidacoes = []
         for instante in [inicio] if (inicio.year, inicio.month) == (fim.year, fim.month) else [inicio, fim]:
             mes = livro.mes(instante)
             for reserva in mes.reservas.values():
@@ -84,12 +96,13 @@ def anthropic(ambiente: Mapping[str, str] | None = None, transporte: Transporte 
                     linha = (f"{reserva.modelo} tentativa {reserva.tentativa}: reserva aberta, "
                              f"máximo US$ {reserva.maximo_usd}")
                 else:
+                    liquidacoes.append(liq)
                     linha = (f"{reserva.modelo} tentativa {reserva.tentativa}: {liq.resultado}; entrada {liq.entrada}, "
                              f"saída {liq.saida}, cache {liq.cache_leitura}+{liq.cache_escrita}; US$ {liq.custo_usd} "
                              f"(máximo {reserva.maximo_usd}); {liq.duracao_s} s {liq.detalhe}")
                 print(linha.rstrip())
     if falha is not None:
-        if not _conferiu(falha, registro.respondeu):  # disco, rede, preço vencido, erro inesperado
+        if not _conferiu(falha, _api_errou(registro, liquidacoes)):  # disco, rede, preço vencido, inesperado
             if not isinstance(falha, FALHAS_DO_CONTRATO + (chamada.PrecisaHumano, OSError)):
                 traceback.print_exception(falha, file=sys.stderr)
             print(f"contrato anthropic: não rodou: {type(falha).__name__}: {falha}", file=sys.stderr)

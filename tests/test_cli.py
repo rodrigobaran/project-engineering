@@ -141,11 +141,23 @@ class TestContrato(unittest.TestCase):
         def rede():
             raise ErroRede("caiu")
 
+        def fora_do_schema():  # 200 com {"ok": "sim"}: o schema pede booleano
+            sse = ('event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":40,'
+                   '"output_tokens":1}}}\n\nevent: content_block_start\ndata: {"type":"content_block_start",'
+                   '"index":0,"content_block":{"type":"text","text":""}}\n\nevent: content_block_delta\ndata: '
+                   '{"type":"content_block_delta","index":0,"delta":{"type":"text_delta",'
+                   '"text":"{\\"ok\\": \\"sim\\"}"}}'
+                   '\n\nevent: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},'
+                   '"usage":{"output_tokens":6}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n')
+            return RespostaHttp(200, {}, iter(sse.split("\n")))
+
         casos = (
             ("529 na contagem", lambda: http("erro_529.json", 529, retry_after="61"), None, 1),
             ("500 na mensagem", lambda: http("contagem.json", 200),
              lambda: http("erro_529.json", 500, retry_after="61"), 1),
             ("rede", rede, rede, 2),
+            ("contagem boa e rede caída na mensagem", lambda: http("contagem.json", 200), rede, 2),
+            ("saída fora do schema", lambda: http("contagem.json", 200), fora_do_schema, 1),
         )
         for nome, contagem, mensagem, codigo in casos:
             with self.subTest(nome), redirect_stderr(StringIO()) as erro, redirect_stdout(StringIO()):
