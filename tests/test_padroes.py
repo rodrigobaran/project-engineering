@@ -9,6 +9,12 @@ class TestPadroes(unittest.TestCase):
         self.assertTrue(casa(".fabrica/papeis/revisor.md", ".fabrica/"))
         self.assertFalse(casa("src/.github.py", ".github/"))
 
+    def test_diretorio_com_barra_casa_a_propria_entrada(self):
+        # Um link simbólico com o nome da pasta aparece no diff como a entrada, sem barra.
+        self.assertTrue(casa(".claude", "**/.claude/"))
+        self.assertTrue(casa("sub/.claude", "**/.claude/"))
+        self.assertFalse(casa(".claudex", "**/.claude/"))
+
     def test_ponto_inicial_nao_e_removido(self):
         # Regressão: lstrip("./") apagaria o ponto de ".fabrica" e o portão deixaria de casar.
         self.assertTrue(casa("./.fabrica/versao", ".fabrica/"))
@@ -28,6 +34,11 @@ class TestPadroes(unittest.TestCase):
 
     def test_barra_invertida_do_windows(self):
         self.assertTrue(casa("scripts\\verificar", "scripts/verificar"))
+
+    def test_duas_estrelas_atravessam_quebra_de_linha(self):
+        self.assertTrue(casa("a\nb/AGENTS.md", "**/AGENTS.md"))
+        self.assertTrue(casa("docs/a\nb.md", "docs/**"))
+        self.assertTrue(casa(".github/a\nb", ".github/"))
 
     def test_caixa_so_e_ignorada_quando_pedido(self):
         self.assertFalse(casa("agents.md", "AGENTS.md"))

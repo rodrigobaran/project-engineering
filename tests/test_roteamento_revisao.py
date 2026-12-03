@@ -11,6 +11,7 @@ from fabrica import chamada, roteamento
 from fabrica.__main__ import main
 from fabrica.chamada import ErroTransitorio, Pedido, PrecisaHumano, Resposta
 from fabrica.custo import Livro, Tetos, Uso
+from fabrica.estado import ArmazemPasta
 from fabrica.roteamento import ErroRoteamento, Tarefa, escolher, papel_de_revisao, precos_para_conferir
 from tests.test_orquestrador import CONFERIDO, ClienteFalso
 
@@ -137,7 +138,7 @@ class TestValidadeDosPrecos(unittest.TestCase):
     def test_a_chamada_usa_o_dia_dela_para_a_validade(self):
         r = roteamento.ler(CABECALHO + modelo_com_preco(VALIDO) + PAPEL)
         with tempfile.TemporaryDirectory() as tmp:
-            livro = Livro(Path(tmp) / "custo.jsonl")
+            livro = Livro(ArmazemPasta(Path(tmp)))
             pedido = Pedido(tarefa="t", papel="p", sha="s", tokens_entrada=1000, max_saida=100, conteudo="x")
             cliente = ClienteFalso({"a": [Resposta({"ok": True}, Uso(10, 10))]})
             depois = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
@@ -150,7 +151,7 @@ class TestValidadeDosPrecos(unittest.TestCase):
         r = roteamento.ler(CABECALHO + modelo_com_preco(VALIDO) + SUBSTITUTO + '[papeis.p]\ncandidatos = ["a", "b"]\n')
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        livro = Livro(Path(tmp.name) / "custo.jsonl")
+        livro = Livro(ArmazemPasta(Path(tmp.name)))
         pedido = Pedido(tarefa="t", papel="p", sha="s", tokens_entrada=1000, max_saida=100, conteudo="x")
         resultado = chamada.chamar(pedido, r, cliente, livro, Tetos(Decimal(5), Decimal(20)), agora=relogio.agora,
                                    dormir=relogio.dormir, relogio=lambda: 0.0)
@@ -158,12 +159,11 @@ class TestValidadeDosPrecos(unittest.TestCase):
 
     def test_meia_noite_durante_a_espera_do_429_troca_para_o_substituto(self):
         relogio = Relogio(datetime(2026, 11, 30, 23, 59, 58, tzinfo=UTC))
-        cliente = ClienteFalso({"a": [ErroTransitorio("429", retry_after=5), OK], "b": [OK]})
+        cliente = ClienteFalso({"a": [ErroTransitorio("429", retry_after=5, incerto=False), OK], "b": [OK]})
         resultado, livro = self.chamar_com_relogio(relogio, cliente)
         self.assertEqual(resultado.modelo.chave, "b")
         self.assertEqual([m for m, _ in cliente.chamadas], ["a", "b"])  # a segunda tentativa no "a" não sai
-        troca = [x for x in livro.registros() if x.resultado == "troca"][0]
-        self.assertIn("válido só até 2026-11-30", troca.detalhe)
+        self.assertIn("válido só até 2026-11-30", resultado.motivos[0])
 
     def test_meia_noite_durante_a_contagem_nao_chama_o_modelo_vencido(self):
         relogio = Relogio(datetime(2026, 11, 30, 23, 59, 59, tzinfo=UTC))
@@ -183,12 +183,12 @@ class TestValidadeDosPrecos(unittest.TestCase):
         outro = modelo_com_preco(VALIDO).replace("modelos.a", "modelos.b").replace('id = "a"', 'id = "b"')
         r = roteamento.ler(CABECALHO + modelo_com_preco(VALIDO) + outro + '[papeis.p]\ncandidatos = ["a", "b"]\n')
         relogio = Relogio(datetime(2026, 11, 30, 23, 59, 58, tzinfo=UTC))
-        cliente = ClienteFalso({"a": [ErroTransitorio("429", retry_after=5), OK], "b": [OK]})
+        cliente = ClienteFalso({"a": [ErroTransitorio("429", retry_after=5, incerto=False), OK], "b": [OK]})
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         pedido = Pedido(tarefa="t", papel="p", sha="s", tokens_entrada=1000, max_saida=100, conteudo="x")
         with self.assertRaises(PrecisaHumano) as erro:
-            chamada.chamar(pedido, r, cliente, Livro(Path(tmp.name) / "c.jsonl"), Tetos(Decimal(5), Decimal(20)),
+            chamada.chamar(pedido, r, cliente, Livro(ArmazemPasta(Path(tmp.name))), Tetos(Decimal(5), Decimal(20)),
                            agora=relogio.agora, dormir=relogio.dormir, relogio=lambda: 0.0)
         self.assertEqual([m for m, _ in cliente.chamadas], ["a"])
         self.assertTrue(any(m.startswith("b:") and "válido só até" in m for m in erro.exception.motivos))
@@ -205,7 +205,10 @@ class TestValidadeDosPrecos(unittest.TestCase):
                                                                                           Uso(1000, 100))]}))
         # 1.000 de entrada a 1 + 100 de saída a 2, por milhão: o preço declarado, mesmo com a resposta em 1/12
         self.assertEqual((resultado.modelo.chave, resultado.custo_usd), ("a", Decimal("0.001200")))
-        self.assertEqual(livro.registros()[-1].resultado, "ok")
+        # A liquidação, em 1/12, vai para o arquivo do mês da reserva (novembro).
+        novembro = livro.mes(datetime(2026, 11, 30, tzinfo=UTC))
+        self.assertEqual([x.resultado for x in novembro.liquidacoes.values()], ["ok"])
+        self.assertEqual(livro.mes(datetime(2026, 12, 1, tzinfo=UTC)).reservas, {})
 
     def test_relogio_em_outro_fuso_usa_o_dia_utc(self):
         # 22h de 30/11 em UTC-3 já é 1/12 em UTC: o preço do "a" venceu.
@@ -213,7 +216,9 @@ class TestValidadeDosPrecos(unittest.TestCase):
         cliente = ClienteFalso({"a": [OK], "b": [OK]})
         resultado, livro = self.chamar_com_relogio(relogio, cliente)
         self.assertEqual((resultado.modelo.chave, cliente.contados), ("b", ["b"]))
-        self.assertTrue(all(x.em.endswith("+00:00") for x in livro.registros()), "o livro grava em UTC")
+        texto = (livro.armazem.pasta / "custo" / "livro.jsonl").read_text(encoding="utf-8")
+        self.assertTrue(texto)
+        self.assertTrue(all('"em": "2026-12-01T01:00:00+00:00"' in x for x in texto.splitlines()), "grava em UTC")
 
     def test_relogio_sem_fuso_e_erro(self):
         with self.assertRaises(ValueError):
