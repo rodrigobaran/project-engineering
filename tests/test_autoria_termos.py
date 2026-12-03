@@ -387,6 +387,20 @@ class TestRepositorioReal(unittest.TestCase):
             self.assertEqual(git.revisoes(f"{self.BASE_QUE_SUMIU}..HEAD", self.raiz), ["HEAD"])
         self.assertIn("não existe", erro.getvalue())
 
+    def test_aviso_do_push_forcado_nao_mostra_o_topo(self):
+        # O topo pode ser refs/heads/<termo>: o aviso sai antes da ocultação dos termos.
+        _git(self.raiz, "branch", "padaria-sigilosa")
+        with redirect_stderr(StringIO()) as erro:
+            git.revisoes(f"{self.BASE_QUE_SUMIU}..refs/heads/padaria-sigilosa", self.raiz)
+        self.assertIn("não existe", erro.getvalue())
+        self.assertNotIn("sigilosa", erro.getvalue())
+
+    def test_topo_com_hifen_e_erro_mesmo_com_base_ausente(self):
+        # Sem isto, `<sha que sumiu>..--max-count=1` viraria a opção --max-count=1 e conferiria só um commit.
+        for intervalo in (f"{self.BASE_QUE_SUMIU}..--max-count=1", f"{self.base}..-n1"):
+            with self.subTest(intervalo), self.assertRaises(git.ErroGit):
+                git.revisoes(intervalo, self.raiz)
+
     def test_base_por_nome_que_nao_existe_continua_erro(self):
         # Digitação na base não vira "todo o histórico": o git falha e o check também.
         with self.assertRaises(git.ErroGit):

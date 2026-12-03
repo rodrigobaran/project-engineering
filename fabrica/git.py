@@ -64,7 +64,7 @@ def revisoes(intervalo: str, raiz: Path | None = None) -> list[str]:
     if intervalo.startswith("-"):
         raise ErroGit(f"intervalo inválido: {intervalo!r}")
     base, sep, topo = intervalo.partition("..")
-    if not sep or not base or not topo or topo.startswith("."):
+    if not sep or not base or not topo or topo.startswith((".", "-")):  # `-x` viraria opção do git
         raise ErroGit(f"intervalo precisa ser BASE..HEAD: {intervalo!r}")
     if _SHA_NULO.fullmatch(base):
         return [topo]
@@ -73,7 +73,8 @@ def revisoes(intervalo: str, raiz: Path | None = None) -> list[str]:
         # conferiria menos commits, não mais. Aí o certo é falhar e pedir o histórico inteiro.
         if rodar(raiz, "rev-parse", "--is-shallow-repository").strip() == "true":
             raise ErroGit(f"a base {base} não está neste clone raso; faça o checkout com fetch-depth: 0")
+        # Só a base, que é um SHA: o topo pode ser o nome de uma branch, e o nome pode ter um termo proibido.
         print(f"aviso: a base {base} não existe neste repositório (push forçado?); "
-              f"conferindo todo o histórico de {topo}", file=sys.stderr)
+              "conferindo todo o histórico do topo", file=sys.stderr)
         return [topo]
     return [f"{base}..{topo}"]
