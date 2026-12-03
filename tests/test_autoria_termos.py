@@ -299,7 +299,7 @@ class TestRepositorioReal(unittest.TestCase):
     def test_intervalo_vazio_falha(self):
         codigo, saida = self.rodar("autoria", str(self.raiz), "--intervalo", f"{self.base}..HEAD",
                                    "--pessoa", PESSOA)
-        self.assertEqual(codigo, 1)
+        self.assertEqual(codigo, 2)  # nada conferido: 2, como os outros "não conseguiu conferir"
         self.assertIn("não tem nenhum commit", saida)
 
     def test_varios_commits_com_quebras_de_linha(self):
