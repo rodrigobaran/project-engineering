@@ -19,8 +19,12 @@ cliente de fornecedor, o da Anthropic, já faz chamadas reais.
 
   O papel de revisão sai do fornecedor do autor: `papel_de_revisao` acha o único papel que revisa (`pr` ou
   `seguranca`) PRs daquele fornecedor, e pedir o papel de outro autor é erro.
-- **`fabrica/custo.py`:** o log JSONL de cada chamada e o teto duro por tarefa e por dia
-  (`ORQ_TETO_TAREFA_USD` e `ORQ_TETO_DIA_USD`; sem eles, nenhuma chamada é feita).
+- **`fabrica/custo.py`:** o livro de custo com reserva e os tetos por tarefa, por dia e por mês
+  (`ORQ_TETO_TAREFA_USD` e `ORQ_TETO_DIA_USD`, sem os quais nenhuma chamada é feita, e `ORQ_TETO_MES_USD`,
+  que sem variável é US$ 100). Decidido no ADR 0003.
+- **`fabrica/estado.py`:** onde o livro fica. No GitHub, no repositório privado de estado (`ORQ_ESTADO_REPO`,
+  `ORQ_ESTADO_TOKEN` e, se não for a `main`, `ORQ_ESTADO_BRANCH`). Numa pasta local, para o contrato e os
+  testes.
 - **`fabrica/chamada.py`:** uma chamada de papel com contagem da entrada, teto, nova tentativa, substituto e
   validação da saída pelo schema. O cliente que fala com o fornecedor entra por parâmetro, e modelo de
   fornecedor sem cliente é pulado, com o motivo.
@@ -44,13 +48,17 @@ das respostas à mão. Para isso servem as respostas de teste em `tests/resposta
 da documentação, e o contrato, que confere esse formato contra a API de verdade.
 
 O `fallbacks` do servidor da Anthropic fica desligado. Numa recusa, ele trocaria de modelo dentro da própria
-chamada, com outro preço, fora da tabela de roteamento e do log. A troca é feita aqui, à vista.
+chamada, com outro preço, fora da tabela de roteamento e do livro. A troca é feita aqui, à vista.
 
 ## O teto usa o custo máximo, não o esperado
 
-Antes de cada tentativa, o teto soma o que a tarefa e o dia já gastaram com o **mais** que a chamada pode
-custar: a entrada contada mais a saída máxima pedida, no preço da faixa que vale para aquela entrada. Assim
-o gasto nunca passa do teto. O preço disso é barrar, às vezes, uma chamada que caberia.
+Antes de cada tentativa, o teto soma o que a tarefa, o dia e o mês já gastaram com o **mais** que a chamada
+pode custar: a entrada contada mais a saída máxima pedida, no preço da faixa que vale para aquela entrada. Na
+Anthropic, a entrada conta pelo preço da escrita de cache, o dobro, porque é o mais que ela pode custar. O
+preço disso é barrar, às vezes, uma chamada que caberia.
+
+O gasto só passa do teto num caso: quando a contagem de entrada do fornecedor, que é estimativa, fica abaixo do
+que ele cobra. Aí o custo real passa do máximo, e a chamada para com `ErroCusto`, mas depois da cobrança.
 
 A entrada é contada pelo fornecedor de cada candidato, antes da primeira tentativa nele, porque cada
 fornecedor tem o seu tokenizador. A contagem da Anthropic é uma estimativa, então leva 2% de margem para cima.
@@ -66,25 +74,53 @@ porque isso trocaria qualidade por orçamento sem ninguém ver.
 
 | Situação | O que acontece |
 |---|---|
-| Resposta válida | Volta a saída, e o custo real vai para o log |
-| 408, 429, 5xx, sobrecarga ou rede | Espera o `retry-after` (ou `espera_padrao_s`) e tenta de novo; na segunda falha, vai ao substituto |
-| Resposta que para no meio | Mesma regra. O que o fornecedor já contou de tokens entra no gasto |
+| Resposta válida | Volta a saída, e o custo real liquida a reserva |
+| 429 ou 529 (limite de taxa, sobrecarga) | Espera o `retry-after` (ou `espera_padrao_s`) e tenta de novo; na segunda falha, vai ao substituto. Não é cobrado |
+| 408, outro 5xx, rede que cai ou resposta que para no meio | Mesma regra, mas conta o máximo (`incerto`): o pedido pode ter sido processado, e não há como saber o que foi cobrado |
+| Resposta sem o uso (`usage`) | Volta a saída, e conta o máximo (`incerto`) |
 | `retry-after` acima de `espera_maxima_s` | Vai direto ao substituto, sem esperar |
-| Recusa | Mesma regra do erro transitório. Se o fornecedor cobrar a recusa, o custo entra no gasto |
+| Recusa | Mesma regra do erro transitório. O uso que o fornecedor informar entra no gasto; sem uso, conta o máximo |
 | Saída fora do schema | Tenta de novo e, depois, o substituto. A saída nunca é consertada, e a ruim também é paga |
 | Saída truncada no `max_saida` | Para sem trocar e paga: o limite do papel está errado, e outro modelo esconderia isso |
 | Limite de gasto do console (429 da Anthropic) | Para sem trocar: é um teto, não uma falha |
-| Outro erro (chave inválida, pedido malformado) | Para sem trocar: trocar de fornecedor esconderia o defeito |
+| Outro erro (chave inválida, pedido malformado) | Para sem trocar: trocar de fornecedor esconderia o defeito. A recusa do pedido antes de gerar (400, 401, 403, 404, 413) não é cobrada; o resto, inclusive erro fora de uma resposta HTTP, conta o máximo |
 | Redirecionamento (3xx) | Para sem trocar e sem seguir: seguir levaria a chave da API a outro endereço |
+| Teto atingido | Para antes de chamar, sem reservar |
+| Reserva aberta da tarefa | `PrecisaHumano`, sem chamar: uma execução anterior parou entre a chamada e a liquidação |
 | Fornecedor sem cliente | O modelo é pulado, com o motivo |
 | Ninguém atende | `PrecisaHumano`, com o motivo de cada modelo |
 
-Uma queda de rede pode acontecer depois de o pedido chegar ao fornecedor. Nesse caso não dá para saber se a
-chamada foi cobrada, e o console do fornecedor é a fonte da verdade.
+## O livro de custo
 
-Cada tentativa vira uma linha no log, com papel, fornecedor, modelo, tokens de entrada, saída e cache,
-custo, duração, tarefa, SHA e resultado. A troca de modelo também vira linha. Linha ilegível no log é erro:
-sem o log inteiro, não há como saber o gasto. O dia do teto diário é o dia em UTC.
+Um arquivo só, `custo/livro.jsonl`, no repositório privado de estado. Toda escrita manda o `sha` do arquivo
+lido, e o GitHub recusa se outro processo gravou antes. Um arquivo só quer dizer uma versão só: reserva,
+liquidação e troca de mês disputam o mesmo `sha`, e nenhuma passa sem ver as outras. Cada tentativa vira duas
+linhas:
+
+- **`reserva`**, antes da chamada: id, tarefa, papel, fornecedor, modelo, tentativa, SHA e o custo máximo.
+  Ler o livro, somar o gasto, conferir os três tetos e gravar a reserva são um passo só. Se a escrita é
+  recusada, o passo recomeça do zero, com a soma de novo. A chamada só sai depois que a reserva foi gravada.
+- **`liquidacao`**, depois: o resultado, os tokens (entrada, saída, leitura e escrita de cache), o custo e a
+  duração. Uma por reserva.
+
+O gasto é a soma das liquidações mais as reservas abertas, pelo máximo. Quando a escrita fica sem resposta, o
+livro é relido antes de tentar de novo, para não gravar a mesma linha duas vezes. Linha ilegível no livro é
+erro: sem o livro inteiro, não há como saber o gasto. O dia é o da reserva, em UTC.
+
+**Troca de mês.** A primeira linha do livro é a `abertura`, com o mês UTC. A primeira reserva de um mês novo
+copia o livro para `custo/arquivo/AAAA-MM.jsonl` e recomeça o livro com uma abertura nova, que leva as reservas
+ainda abertas e o histórico de cada tarefa: o dia em que começou e quanto já gastou. O histórico não esquece
+tarefa. Uma execução com o relógio atrás do mês do livro para. Reserva aberta de um mês anterior conta no mês
+corrente e bloqueia a sua tarefa até ser fechada; tarefa que começou antes do mês anterior vai para o
+responsável.
+
+**O que o responsável fecha à mão.** O console do fornecedor é a fonte da verdade. Reserva aberta (a execução
+parou entre a chamada e a liquidação) fecha com uma linha `liquidacao` de resultado `manual` e o valor do
+console. Liquidação `incerto` do mês corrente ganha uma linha `conciliacao`, com o mesmo id e o valor do
+console. As duas entram num commit no repositório de estado.
+
+Os motivos de cada troca de modelo voltam no resultado da chamada (`Resultado.motivos`), para a descrição do
+PR, e no `PrecisaHumano`.
 
 ## Preços
 
@@ -97,7 +133,12 @@ modelo sai da fila até o preço novo entrar. Preço conferido há mais de 90 di
 
 Três fornecedores cobram a chamada inteira numa faixa mais cara quando a entrada é longa: a Anthropic no
 Haiku 5.5, acima de 100 mil tokens; o xAI, a partir de 200 mil; e a OpenAI, acima de 272 mil. A faixa olha a
-entrada somada à leitura de cache e, dentro dela, o cache é cobrado como entrada, o lado seguro.
+entrada somada à leitura e à escrita de cache e, dentro dela, a leitura de cache é cobrada como entrada, o
+lado seguro.
+
+A escrita de cache tem preço próprio (`cache_escrita`) só onde custa mais que a entrada: na Anthropic, o dobro,
+que é o preço da escrita com TTL de 1 hora. O cliente da fábrica não pede cache; se a API escrever mesmo assim,
+a escrita é cobrada por esse preço.
 
 ## Ainda não está aqui
 
@@ -106,5 +147,6 @@ entrada somada à leitura de cache e, dentro dela, o cache é cobrado como entra
 - O esforço e o limite de saída de cada papel, que entram junto com o fluxo.
 - O executor dos papéis de agente (Claude Code e Codex no runner) e o orçamento de cada execução.
 - O fluxo no GitHub: rótulos, `plano.md`, check runs, o limite de 3 falhas de CI e o GitHub App.
-- Onde o log fica guardado entre execuções e a fila de execuções, para que duas tarefas em paralelo não
-  passem juntas pelo mesmo teto.
+- O repositório de estado em si (`fabrica-estado`), o workflow que roda nele e o App: são ações do
+  responsável e PRs seguintes do ADR 0003.
+- Um comando para ver o gasto e as reservas abertas do mês.

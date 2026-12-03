@@ -1,4 +1,4 @@
-<!-- mirror of docs/decisoes/0003-bracos-do-orquestrador.md sha256:23d936aad40bc6503314d45e36a58d11dbc58d892b8d1b23fff2693b08a4d678; edit the Portuguese source first -->
+<!-- mirror of docs/decisoes/0003-bracos-do-orquestrador.md sha256:9be3dcf21cde4f1f1c0e1a52bddde4a49a143d0669c05e21e3c7b5bedee4067d; edit the Portuguese source first -->
 # 0003. The orchestrator's arms: cost ledger with reservation, where each role runs, identity and lock
 
 Date: 2026-11-30 · Status: accepted (PR #14)
@@ -37,7 +37,12 @@ There are two new constraints since ADR 0002:
    The factory stays public and code-only: no secrets, no task logs, no client names.
 
 2. **The cost ledger lives in `fabrica-estado`, with a reservation before the call.**
-   - One file per UTC month: `custo/AAAA-MM.jsonl`, append-only.
+   - One file per UTC month: `custo/AAAA-MM.jsonl`, append-only. *Update of 2026-12-01, in the ledger PR:* a
+     single file, `custo/livro.jsonl`, which starts with an `abertura` (opening) line holding the month. On the
+     month rollover, the ledger is copied to `custo/arquivo/AAAA-MM.jsonl` and restarts with an opening that
+     carries the open reservations and each task's history. With one file per month, each `sha` protected only
+     its own file, and the independent review found three ways for two runs to pass a ceiling together at the
+     month rollover.
    - The GitHub contents API rewrites the whole file and only accepts the write if the `sha` sent is the
      current file's. It is optimistic version control, not a mutex, and it needs no new service or dependency:
      it is `urllib` against the API the factory already uses.

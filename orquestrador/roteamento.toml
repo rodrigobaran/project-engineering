@@ -9,6 +9,9 @@
 # de depois, e então `valido_ate` não se aplica.
 # A faixa vale para a chamada inteira quando a entrada passa de `acima_de` tokens. Acima dela, a leitura de
 # cache é cobrada como entrada da faixa, o lado seguro.
+# `cache_escrita` só aparece onde a escrita de cache custa mais que a entrada. Na Anthropic é o dobro da
+# entrada, o preço da escrita com TTL de 1 hora, o mais caro; o custo máximo de cada chamada usa esse preço
+# para a entrada inteira. Acima da faixa, a escrita guarda a mesma proporção.
 
 limite_contexto = 0.7  # acima de 70% do contexto do modelo, a chamada vai para outro com contexto maior
 espera_padrao_s = 5    # espera antes da nova tentativa quando o erro não traz retry-after
@@ -29,6 +32,7 @@ saida_max = 128_000
 [modelos.haiku-5-5.preco]
 entrada = 0.10
 saida = 0.50
+cache_escrita = 0.20
 faixa = { acima_de = 100_000, entrada = 0.50, saida = 2.50 }
 fonte = "https://platform.claude.com/docs/en/about-claude/pricing"
 conferido_em = 2026-11-20
@@ -42,6 +46,7 @@ saida_max = 128_000
 [modelos.sonnet-5-5.preco]
 entrada = 2.00
 saida = 10.00
+cache_escrita = 4.00
 cache_leitura = 0.10
 fonte = "https://platform.claude.com/docs/en/about-claude/pricing"
 conferido_em = 2026-11-20
@@ -55,6 +60,7 @@ saida_max = 128_000
 [modelos.opus-5-5.preco]
 entrada = 4.00
 saida = 20.00
+cache_escrita = 8.00
 cache_leitura = 0.20
 fonte = "https://platform.claude.com/docs/en/about-claude/pricing"
 conferido_em = 2026-11-20
@@ -69,6 +75,7 @@ sem_retencao_zero = true  # exige retenção de 30 dias: fica fora de projeto de
 [modelos.fable-5-2.preco]
 entrada = 8.00
 saida = 40.00
+cache_escrita = 16.00
 cache_leitura = 0.20
 fonte = "https://platform.claude.com/docs/en/about-claude/pricing"
 conferido_em = 2026-11-20
