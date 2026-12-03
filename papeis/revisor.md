@@ -26,8 +26,10 @@ Codex CLI, na máquina do responsável, com este papel como pedido:
 1. **Cópia limpa do commit revisado**, só com o que está no git: `git archive <sha> | tar -x -C <cópia>`.
    Nunca `-C <projeto>`: o modo `read-only` impede o Codex de escrever, não de ler, e o que ele lê vai para
    o fornecedor (`.env`, pasta de segredo, arquivo fora do git).
-2. **Na cópia**, o diff (`git diff <base>...<sha> > PR.diff`) e o pedido (`pedido.md`): este papel, a
-   tarefa, o critério de aceite e, da segunda rodada em diante, os achados da anterior.
+2. **O diff, gerado no repositório** (a cópia não tem `.git`) e gravado na cópia:
+   `git diff <base>...<sha> > <cópia>/PR.diff`. Na cópia também vai o pedido (`pedido.md`): este papel, o
+   SHA revisado (a cópia não tem histórico, e o schema pede o SHA), a tarefa, o critério de aceite e, da
+   segunda rodada em diante, os achados da anterior.
 3. **A chamada**, com o formato garantido pelo schema deste papel (`papeis/schemas/revisao.json`; num
    projeto, `.fabrica/papeis/schemas/revisao.json`):
 

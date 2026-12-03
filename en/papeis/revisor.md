@@ -1,4 +1,4 @@
-<!-- mirror of papeis/revisor.md sha256:067409d20d5b011df5a213189fb111482e2b5b4f12547909d6b93f53c6e8c749; edit the Portuguese source first -->
+<!-- mirror of papeis/revisor.md sha256:b90a623f8320bb5e6a0c133af6ac5063491ae8d6e8964060d9582b57d73c66b0; edit the Portuguese source first -->
 # Role: independent reviewer
 
 Class A: a vendor different from the author's. Class B: another model, and another vendor if it touches a critical flow
@@ -27,8 +27,10 @@ through the Codex CLI, on the owner's machine, with this role as the request:
 1. **A clean copy of the reviewed commit**, with only what is in git: `git archive <sha> | tar -x -C <copy>`.
    Never `-C <project>`: `read-only` mode stops Codex from writing, not from reading, and what it reads goes
    to the provider (`.env`, a secrets folder, a file outside git).
-2. **In the copy**, the diff (`git diff <base>...<sha> > PR.diff`) and the request (`pedido.md`): this role,
-   the task, the acceptance criterion and, from the second round on, the previous round's findings.
+2. **The diff, generated in the repository** (the copy has no `.git`) and written into the copy:
+   `git diff <base>...<sha> > <copy>/PR.diff`. The request (`pedido.md`) also goes in the copy: this role,
+   the reviewed SHA (the copy has no history, and the schema asks for the SHA), the task, the acceptance
+   criterion and, from the second round on, the previous round's findings.
 3. **The call**, with the format guaranteed by this role's schema (`papeis/schemas/revisao.json`; in a
    project, `.fabrica/papeis/schemas/revisao.json`):
 
