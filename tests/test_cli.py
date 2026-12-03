@@ -141,6 +141,12 @@ class TestContrato(unittest.TestCase):
         def rede():
             raise ErroRede("caiu")
 
+        def sobrecarga_no_stream():  # 200, e o stream traz overloaded_error: a API respondeu com erro
+            sse = ('event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":40,'
+                   '"output_tokens":1}}}\n\nevent: error\ndata: {"type":"error","error":{"type":"overloaded_error",'
+                   '"message":"Overloaded"}}\n\n')
+            return RespostaHttp(200, {}, iter(sse.split("\n")))
+
         def fora_do_schema():  # 200 com {"ok": "sim"}: o schema pede booleano
             sse = ('event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":40,'
                    '"output_tokens":1}}}\n\nevent: content_block_start\ndata: {"type":"content_block_start",'
@@ -158,6 +164,7 @@ class TestContrato(unittest.TestCase):
             ("rede", rede, rede, 2),
             ("contagem boa e rede caída na mensagem", lambda: http("contagem.json", 200), rede, 2),
             ("saída fora do schema", lambda: http("contagem.json", 200), fora_do_schema, 1),
+            ("overloaded no stream", lambda: http("contagem.json", 200), sobrecarga_no_stream, 1),
         )
         for nome, contagem, mensagem, codigo in casos:
             with self.subTest(nome), redirect_stderr(StringIO()) as erro, redirect_stdout(StringIO()):
