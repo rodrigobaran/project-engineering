@@ -382,9 +382,11 @@ class TestRepositorioReal(unittest.TestCase):
     BASE_QUE_SUMIU = "1" * 40
 
     def test_revisoes_com_raiz_so_alarga_quando_a_base_nao_existe(self):
-        self.assertEqual(git.revisoes(f"{self.base}..HEAD", self.raiz), [f"{self.base}..HEAD"])
+        topo = subprocess.run(["git", "-C", str(self.raiz), "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+        self.assertEqual(git.revisoes(f"{self.base}..HEAD", self.raiz), [f"{self.base}..{topo}"])
         with redirect_stderr(StringIO()) as erro:
-            self.assertEqual(git.revisoes(f"{self.BASE_QUE_SUMIU}..HEAD", self.raiz), ["HEAD"])
+            self.assertEqual(git.revisoes(f"{self.BASE_QUE_SUMIU}..HEAD", self.raiz), [topo])
         self.assertIn("não existe", erro.getvalue())
 
     def test_aviso_do_push_forcado_nao_mostra_o_topo(self):
@@ -400,6 +402,20 @@ class TestRepositorioReal(unittest.TestCase):
         for intervalo in (f"{self.BASE_QUE_SUMIU}..--max-count=1", f"{self.base}..-n1"):
             with self.subTest(intervalo), self.assertRaises(git.ErroGit):
                 git.revisoes(intervalo, self.raiz)
+
+    def test_topo_que_nao_e_um_commit_so_e_erro(self):
+        # `HEAD^!` seleciona só o HEAD: no lugar do topo, cortaria os ancestrais da conferência.
+        _git(self.raiz, "commit", "-q", "--allow-empty", "-m",
+             "feat: b\n\nCo-Authored-By: Agente <agente@exemplo.invalid>")
+        _git(self.raiz, "commit", "-q", "--allow-empty", "-m", "feat: c")
+        for topo in ("HEAD^!", "^HEAD", "HEAD^@", f"{self.base}...HEAD", "HEAD:arquivo"):
+            for base in (self.BASE_QUE_SUMIU, self.base):
+                with self.subTest(base=base, topo=topo), redirect_stderr(StringIO()), \
+                        self.assertRaisesRegex(git.ErroGit, "não é um commit"):
+                    git.revisoes(f"{base}..{topo}", self.raiz)
+        codigo, saida = self.rodar("autoria", str(self.raiz), "--intervalo", f"{self.BASE_QUE_SUMIU}..HEAD^!",
+                                   "--pessoa", PESSOA)
+        self.assertNotEqual(codigo, 0, saida)
 
     def test_base_por_nome_que_nao_existe_continua_erro(self):
         # Digitação na base não vira "todo o histórico": o git falha e o check também.
