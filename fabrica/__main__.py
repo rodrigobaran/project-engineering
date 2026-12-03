@@ -245,10 +245,20 @@ def _roteamento(a: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    codigo = _executar(argv)
-    # A saída redirecionada guarda o texto num buffer: o disco cheio só aparece aqui, no fim. Sem isto, o
-    # encerramento do Python tentaria de novo e sairia com 120. O texto que não coube se perde (o Python ainda
-    # avisa disso ao descartá-lo); o código 2 diz que a saída não é confiável.
+    try:
+        codigo = _executar(argv)
+    except SystemExit:  # o argparse sai sozinho (--help, argumento inválido): o flush do fim vale também
+        if not _descarregar():
+            raise SystemExit(2) from None
+        raise
+    return codigo if _descarregar() else 2
+
+
+def _descarregar() -> bool:
+    """A saída redirecionada guarda o texto num buffer: o disco cheio só aparece aqui, no fim. Sem isto, o
+    encerramento do Python tentaria de novo e sairia com 120. O texto que não coube se perde (o Python ainda
+    avisa disso ao descartá-lo); False diz que a saída não é confiável, e o código vira 2."""
+    ok = True
     for nome in ("stdout", "stderr"):
         fluxo = getattr(sys, nome)
         try:
@@ -257,8 +267,8 @@ def main(argv: list[str] | None = None) -> int:
         except (ValueError, OSError) as e:
             setattr(sys, nome, None)
             _avisar(f"erro: a saída ({nome}) não pôde ser escrita: {e}")
-            codigo = 2
-    return codigo
+            ok = False
+    return ok
 
 
 def _executar(argv: list[str] | None) -> int:

@@ -7,7 +7,6 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from datetime import UTC, datetime
 from io import StringIO
 from pathlib import Path
 from unittest import mock
@@ -121,24 +120,37 @@ class TestContrato(unittest.TestCase):
     def test_precisa_humano_depois_de_respostas_da_api_e_1(self):
         # Duas saídas fora do schema (ou recusas, ou 529) acabam em PrecisaHumano, mas a API respondeu: é falha
         # do contrato. Sem resposta nenhuma (preço vencido), continua 2.
-        from decimal import Decimal
-        from fabrica import chamada, contrato
+        # Pela chamada inteira, com o transporte falso: o que importa é se houve resposta HTTP.
+        from fabrica import contrato
+        from fabrica.transporte import ErroRede, RespostaHttp
 
-        def falso(resultado, detalhe=""):
-            def chamar(pedido, rota, cliente, livro, tetos):
-                agora = datetime.now(UTC)
-                r = livro.reservar(tetos, em=agora, tarefa=pedido.tarefa, papel=pedido.papel, fornecedor="anthropic",
-                                   modelo="haiku-5-5", tentativa=1, maximo=Decimal("0.001"), sha="local")
-                livro.liquidar(r, em=agora, resultado=resultado, custo=Decimal("0.0001"), detalhe=detalhe)
-                raise chamada.PrecisaHumano("triagem", ["haiku-5-5: saída fora do schema"])
-            return chamar
+        respostas = Path(__file__).resolve().parent / "respostas" / "anthropic"
 
-        for resultado, detalhe, codigo in (("saida_invalida", "", 1), ("recusa", "", 1), ("transitorio", "HTTP 529", 1),
-                                           ("transitorio", "rede: caiu", 2)):
-            with self.subTest(resultado=resultado, detalhe=detalhe), \
-                    mock.patch.object(chamada, "chamar", side_effect=falso(resultado, detalhe)), \
-                    redirect_stderr(StringIO()), redirect_stdout(StringIO()):
-                self.assertEqual(contrato.anthropic({"ANTHROPIC_API_KEY": "k"}), codigo)
+        def http(arquivo, status, **cabecalhos):
+            linhas = (respostas / arquivo).read_text(encoding="utf-8").split("\n")
+            return RespostaHttp(status, {k.replace("_", "-"): v for k, v in cabecalhos.items()}, iter(linhas))
+
+        class Falso:
+            def __init__(self, contagem, mensagem):
+                self.contagem, self.mensagem = contagem, mensagem
+
+            def enviar(self, requisicao):
+                fabrica = self.contagem if requisicao.url.endswith("count_tokens") else self.mensagem
+                return fabrica()
+
+        def rede():
+            raise ErroRede("caiu")
+
+        casos = (
+            ("529 na contagem", lambda: http("erro_529.json", 529, retry_after="61"), None, 1),
+            ("500 na mensagem", lambda: http("contagem.json", 200),
+             lambda: http("erro_529.json", 500, retry_after="61"), 1),
+            ("rede", rede, rede, 2),
+        )
+        for nome, contagem, mensagem, codigo in casos:
+            with self.subTest(nome), redirect_stderr(StringIO()) as erro, redirect_stdout(StringIO()):
+                self.assertEqual(contrato.anthropic({"ANTHROPIC_API_KEY": "k"}, Falso(contagem, mensagem)), codigo)
+                self.assertIn("PrecisaHumano", erro.getvalue())
 
     def test_sem_chave_e_2(self):
         from fabrica import contrato
@@ -162,6 +174,24 @@ class TestSaidaQueFalhaNoFim(unittest.TestCase):
                            errors="replace", cwd=Path(__file__).resolve().parent.parent, check=False,
                            env={**os.environ, "PYTHONIOENCODING": "utf-8"})
         self.assertEqual(r.returncode, 2, r.stderr)  # não 120, o código do Python quando o flush final falha
+        self.assertIn("erro: a saída (stdout) não pôde ser escrita", r.stderr)
+
+
+class TestHelpComDiscoCheio(unittest.TestCase):
+    def test_help_com_disco_cheio_e_2(self):
+        # O argparse sai sozinho no --help, antes do fim do main: o flush protegido vale também aí.
+        programa = (
+            "import io, sys\n"
+            "class Cheio(io.RawIOBase):\n"
+            "    def writable(self): return True\n"
+            "    def write(self, b): raise OSError(28, 'disco cheio')\n"
+            "sys.stdout = io.TextIOWrapper(io.BufferedWriter(Cheio()), encoding='utf-8')\n"
+            "from fabrica.__main__ import main\n"
+            "raise SystemExit(main(['--help']))\n")
+        r = subprocess.run([sys.executable, "-c", programa], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", cwd=Path(__file__).resolve().parent.parent, check=False,
+                           env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+        self.assertEqual(r.returncode, 2, r.stderr)
         self.assertIn("erro: a saída (stdout) não pôde ser escrita", r.stderr)
 
 
