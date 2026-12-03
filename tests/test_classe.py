@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+from unittest import mock
 from pathlib import Path
 
 from fabrica import classe
@@ -39,6 +40,60 @@ class TestClasse(unittest.TestCase):
         self.assertEqual(self.c(m("src/AGENTS.md")), "A")
         self.assertEqual(self.c(m("docs/sub/CLAUDE.md")), "A")
 
+    def test_configuracao_de_agente_e_do_git_e_portao_em_qualquer_pasta(self):
+        for f in ("CLAUDE.local.md", "src/CLAUDE.local.md", ".mcp.json", "app/.mcp.json", ".cursorrules",
+                  "web/.cursorrules", "pacote/.claude/settings.json", "sub/.codex/config.toml",
+                  "sub/.gemini/settings.json", "sub/.cursor/rules/a.mdc", ".gitattributes", "docs/.gitattributes",
+                  ".gitmodules", ".pre-commit-config.yaml", ".husky/pre-commit", "web/.husky/pre-push"):
+            self.assertEqual(self.c(m(f), VAZIO), "A", f)
+
+    def test_instrucoes_de_outros_agentes_sao_portao(self):
+        for f in ("AGENTS.override.md", "src/AGENTS.override.md", ".agents/skills/revisar/SKILL.md",
+                  "pacote/.agents/config.toml", ".windsurfrules", ".clinerules", ".clinerules/regras.md"):
+            self.assertEqual(self.c(m(f), VAZIO), "A", f)
+
+    def test_configuracao_que_o_editor_ou_o_build_executa_e_portao(self):
+        for f in (".windsurf/rules/revisao.md", ".vscode/mcp.json", ".vscode/tasks.json", "app/.vscode/settings.json",
+                  ".vscode", "projeto.code-workspace", "docs/projeto.code-workspace",
+                  ".devcontainer/devcontainer.json", ".devcontainer.json", ".envrc", ".cargo/config.toml",
+                  "crates/x/.cargo/config.toml", ".pnpmfile.cjs", "docs/.pnpmfile.mjs", "tox.ini", "docs/tox.ini",
+                  "tox.toml", ".mvn/extensions.xml", "pytest.ini", "docs/.pytest.ini", "noxfile.py",
+                  "settings.gradle", "app/settings.gradle.kts", "pnpm-workspace.yaml", ".rspec"):
+            self.assertEqual(self.c(m(f), VAZIO), "A", f)
+
+    def test_vscode_que_nao_e_configuracao_nao_vira_a(self):
+        self.assertEqual(self.c(m(".vscode/README.md"), VAZIO), "C")
+        self.assertEqual(self.c(m(".vscode/python.code-snippets"), VAZIO), "B")
+
+    def test_link_com_o_nome_da_pasta_de_portao_e_portao(self):
+        # Um link simbólico `.claude` (para docs/payload) é a entrada `.claude` no diff, sem barra.
+        for f in (".claude", "sub/.claude", ".husky", ".github", ".fabrica", ".agents", ".gitlab", ".circleci"):
+            self.assertEqual(self.c(m(f), VAZIO), "A", f)
+        self.assertEqual(self.c(m(".claudex"), VAZIO), "B")
+
+    def test_ci_de_outros_servicos_e_portao(self):
+        for f in (".gitlab-ci.yml", "sub/.gitlab-ci.yml", ".gitlab/ci/x.yml", ".circleci/config.yml",
+                  "azure-pipelines.yml", "azure-pipelines-pr.yml", "Jenkinsfile", ".buildkite/pipeline.yml",
+                  "bitbucket-pipelines.yml", ".travis.yml", ".woodpecker/ci.yml", ".woodpecker.yml"):
+            self.assertEqual(self.c(m(f), VAZIO), "A", f)
+
+    def test_teste_do_rspec(self):
+        projeto_c = Projeto(nome="exemplo", modo="desenvolvimento", camada="web-marketing", classe_c=("spec/**",))
+        self.assertEqual(self.c(m("spec/model_spec.rb"), projeto_c), "B")
+        self.assertEqual(self.c([Mudanca("D", "spec/model_spec.rb")], projeto_c), "A")
+
+    def test_teste_no_padrao_do_unittest(self):
+        # O unittest descobre test*.py: testhealth.py é teste, mesmo em docs/.
+        for f in ("docs/testhealth.py", "tests.py", "pacote/testes.py"):
+            self.assertEqual(self.c(m(f), VAZIO), "B", f)
+        self.assertEqual(self.c([Mudanca("D", "docs/testhealth.py")], VAZIO), "A")
+
+    def test_quebra_de_linha_no_caminho_nao_escapa_do_portao(self):
+        # O git aceita quebra de linha no nome. Sem DOTALL, `**` parava nela e o arquivo caía em C ou B.
+        for f in ("a\nb/AGENTS.md", "docs\n/CLAUDE.md", ".github/work\nflows/ci.yml", "x\ny/package.json",
+                  "src/publicacao/a\nb.py"):
+            self.assertEqual(self.c(m(f)), "A", repr(f))
+
     def test_portao_casa_sem_diferenciar_caixa(self):
         self.assertEqual(self.c(m("agents.md")), "A")
         self.assertEqual(self.c(m(".GitHub/workflows/ci.yml")), "A")
@@ -49,6 +104,13 @@ class TestClasse(unittest.TestCase):
                   "yarn.lock", "uv.lock", "poetry.lock", ".nvmrc", ".python-version", ".npmrc",
                   "requirements-dev.txt", "compose.yaml"):
             self.assertEqual(self.c(m(f)), "A", f)
+
+    def test_gatilho_de_adr_de_outros_ecossistemas(self):
+        for f in ("go.mod", "svc/go.sum", "Cargo.toml", "crates/x/Cargo.lock", "Gemfile", "Gemfile.lock",
+                  "lib.gemspec", "composer.json", "composer.lock", "setup.py", "setup.cfg", "environment.yml",
+                  "pom.xml", "app/build.gradle", "build.gradle.kts", "deno.json", "deno.lock", ".yarnrc.yml",
+                  "pip.conf", "netlify.toml", "vercel.json", "fly.toml", "Procfile"):
+            self.assertEqual(self.c(m(f), VAZIO), "A", f)
 
     def test_caminho_a_do_projeto_sem_diferenciar_caixa(self):
         self.assertEqual(self.c(m("src/publicacao/linkedin.py")), "A")
@@ -64,6 +126,19 @@ class TestClasse(unittest.TestCase):
 
     def test_codigo_comum_e_b(self):
         self.assertEqual(self.c(m("src/rascunho.py")), "B")
+
+    def test_teste_nunca_e_c(self):
+        # Dentro de docs/, em caminho C do projeto ou com extensão de documentação, editar teste continua B.
+        projeto_c = Projeto(nome="exemplo", modo="desenvolvimento", camada="web-marketing",
+                            classe_c=("tests/**", "exemplos/**"))
+        for f in ("docs/tests/test_a.py", "tests/test_b.py", "exemplos/conftest.py", "docs/a.spec.md",
+                  "tests/dados.md"):
+            self.assertEqual(self.c(m(f), projeto_c), "B", f)
+        self.assertEqual(self.c(m("docs/guia.md", "tests/test_b.py"), projeto_c), "B")
+        self.assertEqual(self.c(m("docs/guia.md"), projeto_c), "C")
+
+    def test_teste_em_caminho_a_continua_a(self):
+        self.assertEqual(self.c(m("src/publicacao/test_linkedin.py")), "A")
 
     def test_editar_teste_e_b(self):
         self.assertEqual(self.c(m("tests/test_rascunho.py")), "B")
@@ -150,6 +225,17 @@ class TestDiffReal(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_retorno_de_carro_no_nome_chega_intacto(self):
+        # Em modo texto, o Python trocava o \r do nome por \n, e o caminho A deixava de casar o próprio padrão.
+        # O Windows não deixa criar esse nome no disco; o git de outro sistema deixa, então a saída é simulada.
+        projeto = Projeto(nome="exemplo", modo="desenvolvimento", camada="web-marketing",
+                          classe_a=("docs/critico\rnome.py",))
+        feito = subprocess.CompletedProcess([], 0, stdout=b"M\0docs/critico\rnome.py\0", stderr=b"")
+        with mock.patch("subprocess.run", return_value=feito):
+            mudancas = classe.mudancas_do_diff(self.raiz, "main")
+        self.assertEqual(mudancas, [Mudanca("M", "docs/critico\rnome.py")])
+        self.assertEqual(classe.classificar(mudancas, projeto).classe, "A")
 
     def test_rename_e_remocao_aparecem_com_os_dois_caminhos(self):
         _git(self.raiz, "mv", "src/app.py", "src/principal.py")
