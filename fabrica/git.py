@@ -21,6 +21,30 @@ def rodar(raiz: Path, *args: str) -> str:
     return r.stdout
 
 
+def objetos(raiz: Path, shas: list[str]) -> dict[str, bytes]:
+    """O conteúdo cru de cada objeto (`git cat-file --batch`), sem recodificação nem tradução de fim de linha."""
+    if not shas:
+        return {}
+    comando = ["git", "-C", str(raiz), "cat-file", "--batch"]
+    try:
+        r = subprocess.run(comando, input="".join(f"{s}\n" for s in shas).encode("ascii"), capture_output=True,
+                           check=False)
+    except OSError as e:
+        raise ErroGit(f"o git não pôde ser executado: {e}") from e
+    if r.returncode != 0:
+        raise ErroGit(f"git cat-file falhou ({r.returncode})")
+    saida, i, lidos = r.stdout, 0, {}
+    for sha in shas:
+        fim = saida.index(b"\n", i)
+        cabecalho = saida[i:fim].split()
+        if len(cabecalho) != 3 or cabecalho[0].decode("ascii", "replace") != sha:
+            raise ErroGit(f"git cat-file: saída inesperada para {sha}")
+        tamanho = int(cabecalho[2])
+        lidos[sha] = saida[fim + 1:fim + 1 + tamanho]
+        i = fim + 1 + tamanho + 1
+    return lidos
+
+
 def revisoes(intervalo: str) -> list[str]:
     """Converte `BASE..HEAD` em argumentos de `git rev-list`/`git log`.
 

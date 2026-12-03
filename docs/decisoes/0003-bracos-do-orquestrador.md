@@ -36,7 +36,11 @@ Há duas restrições novas desde o ADR 0002:
    A fábrica continua pública e só com código: nenhum secret, nenhum log de tarefa, nenhum nome de cliente.
 
 2. **O livro de custo vive no `fabrica-estado`, com reserva antes da chamada.**
-   - Um arquivo por mês UTC: `custo/AAAA-MM.jsonl`, só de acréscimo.
+   - Um arquivo por mês UTC: `custo/AAAA-MM.jsonl`, só de acréscimo. *Atualização de 01/12/2026, no PR do
+     livro:* um arquivo só, `custo/livro.jsonl`, que começa por uma linha `abertura` com o mês. Na troca de
+     mês, o livro é copiado para `custo/arquivo/AAAA-MM.jsonl` e recomeça com uma abertura que leva as reservas
+     abertas e o histórico de cada tarefa. Com um arquivo por mês, cada `sha` protegia só o seu arquivo, e a
+     revisão independente achou três caminhos para duas execuções passarem juntas do teto na virada do mês.
    - A API de conteúdo do GitHub regrava o arquivo inteiro e só aceita a escrita se o `sha` enviado for o do
      arquivo atual. É controle otimista de versão, não um mutex, e não precisa de serviço novo nem de
      dependência: é `urllib` contra a API que a fábrica já usa.

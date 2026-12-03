@@ -176,13 +176,40 @@ class TestStreaming(unittest.TestCase):
         with self.assertRaises(ErroTransitorio):
             c.chamar(HAIKU, pedido(), 64)
 
-    def test_escrita_de_cache_conta_como_entrada_dobrada(self):
+    def test_uso_so_do_comeco_nao_vale_como_total(self):
+        # O message_start traz a entrada e 1 de saída; sem o usage do message_delta, o total é desconhecido.
+        sse = ('event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":40,'
+               '"output_tokens":1}}}\n\n'
+               'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n'
+               'event: message_stop\ndata: {"type":"message_stop"}\n\n')
+        c, _ = cliente(RespostaHttp(200, {}, iter(sse.split("\n"))))
+        self.assertIsNone(c.chamar(HAIKU, pedido(), 64).uso)
+
+    def test_contagem_de_cache_invalida_volta_sem_uso(self):
+        for valor in ("null", '"10"', "true", "-5"):
+            sse = ('event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":40,'
+                   '"cache_creation_input_tokens":' + valor + ',"output_tokens":1}}}\n\n'
+                   'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},'
+                   '"usage":{"output_tokens":6}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n')
+            c, _ = cliente(RespostaHttp(200, {}, iter(sse.split("\n"))))
+            with self.subTest(valor):
+                self.assertIsNone(c.chamar(HAIKU, pedido(), 64).uso)
+
+    def test_resposta_sem_uso_volta_sem_uso(self):
+        # Fim normal (end_turn e message_stop), mas sem `usage`: o custo é desconhecido, e não zero.
+        sse = ('event: message_start\ndata: {"type":"message_start","message":{}}\n\n'
+               'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n'
+               'event: message_stop\ndata: {"type":"message_stop"}\n\n')
+        c, _ = cliente(RespostaHttp(200, {}, iter(sse.split("\n"))))
+        self.assertIsNone(c.chamar(HAIKU, pedido(), 64).uso)
+
+    def test_escrita_de_cache_vai_no_campo_dela(self):
         sse = ('event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":100,'
                '"cache_creation_input_tokens":1000,"output_tokens":1}}}\n\n'
                'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},'
                '"usage":{"output_tokens":5}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n')
         c, _ = cliente(RespostaHttp(200, {}, iter(sse.split("\n"))))
-        self.assertEqual(c.chamar(HAIKU, pedido(), 64).uso, Uso(2100, 5, 0))
+        self.assertEqual(c.chamar(HAIKU, pedido(), 64).uso, Uso(100, 5, 0, 1000))
 
     def test_stop_reason_inesperado_e_definitivo(self):
         sse = ('event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}\n\n'
@@ -212,6 +239,25 @@ class TestErros(unittest.TestCase):
             with self.subTest(status), self.assertRaises(ErroTransitorio) as ctx:
                 self.chamar_com("erro_529.json", status)()
             self.assertIsNone(ctx.exception.retry_after)
+
+    def test_so_429_e_529_contam_como_nao_cobrados(self):
+        # Um 5xx pode vir de um gateway depois de o pedido ser processado: conta o máximo.
+        for status, incerto in ((429, False), (529, False), (408, True), (500, True), (502, True), (504, True)):
+            arquivo = "erro_429.json" if status == 429 else "erro_529.json"
+            with self.subTest(status), self.assertRaises(ErroTransitorio) as ctx:
+                self.chamar_com(arquivo, status)()
+            self.assertEqual(ctx.exception.incerto, incerto)
+
+    def test_4xx_definitivo_nao_e_cobrado_e_5xx_definitivo_e(self):
+        with self.assertRaises(ErroFornecedor) as ctx:
+            self.chamar_com("erro_401.json", 401)()
+        self.assertTrue(ctx.exception.sem_cobranca)
+        with self.assertRaises(ErroFornecedor) as ctx:  # o cabeçalho decide a repetição, não a cobrança
+            self.chamar_com("erro_529.json", 408, x_should_retry="false")()
+        self.assertFalse(ctx.exception.sem_cobranca)
+        with self.assertRaises(ErroFornecedor) as ctx:
+            self.chamar_com("erro_529.json", 529, x_should_retry="false")()
+        self.assertFalse(ctx.exception.sem_cobranca)
 
     def test_x_should_retry_false_vence_o_status(self):
         with self.assertRaises(ErroFornecedor):
