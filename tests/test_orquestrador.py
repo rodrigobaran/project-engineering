@@ -10,7 +10,8 @@ from pathlib import Path
 from fabrica import chamada, custo, roteamento
 from fabrica.__main__ import main
 from fabrica.chamada import ErroTransitorio, Pedido, PrecisaHumano, Recusa, Resposta, SaidaTruncada
-from fabrica.custo import Livro, Registro, TetoAtingido, Tetos, Uso
+from fabrica.custo import Livro, TetoAtingido, Tetos, Uso
+from fabrica.estado import ArmazemPasta
 from fabrica.roteamento import ErroRoteamento, Tarefa
 from fabrica.transporte import RedirecionamentoRecusado
 
@@ -70,7 +71,8 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.livro = Livro(Path(self.tmp.name) / "custo.jsonl")
+        self.livro = Livro(ArmazemPasta(Path(self.tmp.name)))
+        self.arquivo = Path(self.tmp.name) / "custo" / "livro.jsonl"
         self.esperas: list[float] = []
 
     def pedido(self, papel="planejador", **kw):
@@ -84,11 +86,22 @@ class Base(unittest.TestCase):
                               dormir=self.esperas.append, relogio=lambda: 0.0)
 
     def gasto_previo(self, valor: str, tarefa="t1", em=AGORA):
-        self.livro.registrar(Registro(em.isoformat(), tarefa, "planejador", "anthropic", "opus-5-5", 1, "ok",
-                                      0, 0, 0, Decimal(valor), 0.0, "sha"))
+        grande = Tetos(Decimal(10**6), Decimal(10**6), Decimal(10**6))
+        reserva = self.livro.reservar(grande, em=em, tarefa=tarefa, papel="planejador", fornecedor="anthropic",
+                                      modelo="opus-5-5", tentativa=1, maximo=Decimal(valor), sha="sha")
+        self.livro.liquidar(reserva, em=em, resultado="ok", custo=Decimal(valor))
+
+    def mes(self):
+        return self.livro.mes(AGORA)
 
     def resultados(self):
-        return [(r.modelo, r.resultado) for r in self.livro.registros()]
+        """(modelo, resultado da liquidação) de cada reserva do mês, na ordem; sem liquidação, "aberta"."""
+        mes = self.mes()
+        return [(r.modelo, mes.liquidacoes[r.id].resultado if r.id in mes.liquidacoes else "aberta")
+                for r in mes.reservas.values()]
+
+    def liquidacoes(self):
+        return list(self.mes().liquidacoes.values())
 
 
 class TestArquivoDaFabrica(Base):
@@ -220,8 +233,8 @@ class TestEscolha(unittest.TestCase):
 class TestCusto(Base):
     def test_maximo_usa_a_saida_pedida_e_nao_a_esperada(self):
         opus = ROTA.modelos["opus-5-5"]
-        # 10 mil de entrada a US$ 4 + 16 mil de saída a US$ 20, por milhão
-        self.assertEqual(custo.custo_maximo(opus, 10_000, 16_000), Decimal("0.360000"))
+        # 10 mil de entrada a US$ 8 (a escrita de cache, o maior preço da entrada) + 16 mil de saída a US$ 20
+        self.assertEqual(custo.custo_maximo(opus, 10_000, 16_000), Decimal("0.400000"))
 
     def test_saida_maxima_do_fable_sozinha_passa_do_teto_de_uma_tarefa(self):
         fable = ROTA.modelos["fable-5-2"]
@@ -234,8 +247,8 @@ class TestCusto(Base):
 
     def test_faixa_de_preco_pela_entrada(self):
         haiku = ROTA.modelos["haiku-5-5"]
-        self.assertEqual(custo.custo_maximo(haiku, 100_000, 1), Decimal("0.010001"))  # 100 mil ainda na base
-        self.assertEqual(custo.custo_maximo(haiku, 100_001, 1), Decimal("0.050003"))  # 0,50 e 2,50 acima
+        self.assertEqual(custo.custo_maximo(haiku, 100_000, 1), Decimal("0.020001"))  # base: escrita a 0,20
+        self.assertEqual(custo.custo_maximo(haiku, 100_001, 1), Decimal("0.100004"))  # acima: escrita a 1,00
 
     def test_faixa_do_xai_vale_a_partir_de_200_mil(self):
         grok = ROTA.modelos["grok-4-7"]
@@ -266,36 +279,45 @@ class TestCusto(Base):
         haiku = ROTA.modelos["haiku-5-5"]
         self.assertEqual(custo.custo_real(haiku, Uso(1, 0)), Decimal("0.000001"))
 
+    def reservar(self, tarefa, maximo):
+        return self.livro.reservar(TETOS, em=AGORA, tarefa=tarefa, papel="planejador", fornecedor="anthropic",
+                                   modelo="opus-5-5", tentativa=1, maximo=Decimal(maximo), sha="sha")
+
     def test_teto_da_tarefa_e_do_dia(self):
-        self.gasto_previo("4.80", tarefa="t1")
+        self.gasto_previo("4.60", tarefa="t1")
         self.gasto_previo("14.00", tarefa="t2")
-        self.gasto_previo("100", tarefa="t3", em=AGORA - timedelta(days=1))  # ontem, em UTC: não conta
-        custo.autorizar(self.livro, TETOS, "t1", AGORA.date(), Decimal("0.20"))
-        with self.assertRaises(TetoAtingido):
-            custo.autorizar(self.livro, TETOS, "t1", AGORA.date(), Decimal("0.21"))
-        custo.autorizar(self.livro, TETOS, "t9", AGORA.date(), Decimal("1.20"))  # 4,80 + 14 + 1,20 = 20
+        self.gasto_previo("50", tarefa="t3", em=AGORA - timedelta(days=1))  # ontem, em UTC: não conta no dia
+        reserva = self.reservar("t1", "0.20")  # 4,60 + 0,20 cabe; a reserva aberta conta pelo máximo
+        self.livro.liquidar(reserva, em=AGORA, resultado="ok", custo=Decimal("0.20"))
+        with self.assertRaisesRegex(TetoAtingido, "tarefa t1"):
+            self.reservar("t1", "0.21")
+        self.reservar("t9", "1.20")  # 4,80 + 14 + 1,20 = 20
         with self.assertRaisesRegex(TetoAtingido, "dia"):
-            custo.autorizar(self.livro, TETOS, "t9", AGORA.date(), Decimal("1.21"))
+            self.reservar("t8", "0.000001")
 
     def test_linha_ilegivel_falha_fechado(self):
         self.gasto_previo("1")
-        with self.livro.caminho.open("a", encoding="utf-8") as f:
+        with self.arquivo.open("a", encoding="utf-8") as f:
             f.write("{nao e json\n")
         with self.assertRaises(custo.ErroCusto):
-            self.livro.gastos("t1", AGORA.date())
+            self.livro.gastos("t1", AGORA)
 
     def test_registro_ida_e_volta(self):
         self.gasto_previo("0.123456")
-        r = self.livro.registros()[0]
-        self.assertEqual(r.custo_usd, Decimal("0.123456"))
-        self.assertEqual(json.loads(self.livro.caminho.read_text())["custo_usd"], "0.123456")
+        self.assertEqual(self.liquidacoes()[0].custo_usd, Decimal("0.123456"))
+        linhas = [json.loads(x) for x in self.arquivo.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([(x["tipo"], x.get("custo_usd"), x.get("maximo_usd")) for x in linhas],
+                         [("abertura", None, None), ("reserva", None, "0.123456"), ("liquidacao", "0.123456", None)])
 
     def test_tetos_do_ambiente(self):
         t = Tetos.do_ambiente({"ORQ_TETO_TAREFA_USD": "5", "ORQ_TETO_DIA_USD": "20"})
-        self.assertEqual(t, Tetos(Decimal(5), Decimal(20)))
+        self.assertEqual(t, Tetos(Decimal(5), Decimal(20), Decimal(100)))  # o do mês, sem variável, é 100
+        t = Tetos.do_ambiente({"ORQ_TETO_TAREFA_USD": "5", "ORQ_TETO_DIA_USD": "20", "ORQ_TETO_MES_USD": "50"})
+        self.assertEqual(t.mes, Decimal(50))
         for amb in ({}, {"ORQ_TETO_TAREFA_USD": "5"}, {"ORQ_TETO_TAREFA_USD": "x", "ORQ_TETO_DIA_USD": "1"},
                     {"ORQ_TETO_TAREFA_USD": "0", "ORQ_TETO_DIA_USD": "1"},
-                    {"ORQ_TETO_TAREFA_USD": "NaN", "ORQ_TETO_DIA_USD": "1"}):
+                    {"ORQ_TETO_TAREFA_USD": "NaN", "ORQ_TETO_DIA_USD": "1"},
+                    {"ORQ_TETO_TAREFA_USD": "5", "ORQ_TETO_DIA_USD": "1", "ORQ_TETO_MES_USD": "-1"}):
             with self.subTest(amb), self.assertRaises(custo.ErroCusto):
                 Tetos.do_ambiente(amb)
 
@@ -310,14 +332,15 @@ class TestChamada(Base):
         self.assertEqual(r.modelo.chave, "fable-5-2")
         self.assertEqual(r.custo_usd, Decimal("0.028000"))  # 1000 x 8 + 500 x 40, por milhão
         self.assertEqual(self.resultados(), [("fable-5-2", "ok")])
+        self.assertEqual(self.mes().reservas[self.liquidacoes()[0].id].maximo_usd, Decimal("0.800000"))
 
     def test_teto_barra_antes_de_chamar_e_nao_troca_para_um_mais_barato(self):
         self.gasto_previo("4.50")
         cliente = ClienteFalso({"fable-5-2": [self.ok()], "opus-5-5": [self.ok()]})
         with self.assertRaises(TetoAtingido):
-            self.chamar(self.pedido(), cliente)  # máximo do Fable: 0,08 + 0,64 = 0,72
+            self.chamar(self.pedido(), cliente)  # máximo do Fable: 0,16 + 0,64 = 0,80
         self.assertEqual(cliente.chamadas, [])
-        self.assertEqual(self.resultados()[-1], ("fable-5-2", "bloqueada_teto"))
+        self.assertEqual(self.resultados(), [("opus-5-5", "ok")])  # só o gasto prévio: nada foi reservado
 
     def test_redirecionamento_para_sem_tentar_de_novo_nem_trocar(self):
         cliente = ClienteFalso({"fable-5-2": [RedirecionamentoRecusado("HTTP 302"), self.ok()],
@@ -325,7 +348,8 @@ class TestChamada(Base):
         with self.assertRaises(RedirecionamentoRecusado):
             self.chamar(self.pedido(), cliente)
         self.assertEqual([m for m, _ in cliente.chamadas], ["fable-5-2"])
-        self.assertEqual(self.resultados(), [("fable-5-2", "erro")])
+        self.assertEqual(self.resultados(), [("fable-5-2", "erro")])  # redirecionamento: nada foi gerado
+        self.assertEqual(self.liquidacoes()[0].custo_usd, 0)
 
     def test_redirecionamento_na_contagem_para_antes_de_gerar(self):
         cliente = ClienteFalso({"fable-5-2": [self.ok()], "opus-5-5": [self.ok()]},
@@ -333,30 +357,31 @@ class TestChamada(Base):
         with self.assertRaises(RedirecionamentoRecusado):
             self.chamar(self.pedido(), cliente)
         self.assertEqual((cliente.contados, cliente.chamadas), (["fable-5-2"], []))
-        self.assertEqual(self.resultados(), [("fable-5-2", "erro")])
+        self.assertEqual(self.resultados(), [])  # a contagem não reserva
 
     def test_429_espera_o_retry_after_e_tenta_de_novo(self):
-        cliente = ClienteFalso({"fable-5-2": [ErroTransitorio("429", retry_after=3), self.ok()]})
+        cliente = ClienteFalso({"fable-5-2": [ErroTransitorio("429", retry_after=3, incerto=False), self.ok()]})
         self.chamar(self.pedido(), cliente)
         self.assertEqual(self.esperas, [3.0])
         self.assertEqual(self.resultados(), [("fable-5-2", "transitorio"), ("fable-5-2", "ok")])
+        self.assertEqual(self.liquidacoes()[0].custo_usd, 0)  # o 429 chegou antes de gerar: não foi cobrado
 
     def test_sem_retry_after_usa_a_espera_padrao(self):
-        cliente = ClienteFalso({"fable-5-2": [ErroTransitorio("503"), self.ok()]})
+        cliente = ClienteFalso({"fable-5-2": [ErroTransitorio("503", incerto=False), self.ok()]})
         self.chamar(self.pedido(), cliente)
         self.assertEqual(self.esperas, [5.0])
 
     def test_segunda_falha_passa_ao_substituto_e_registra_a_troca(self):
-        cliente = ClienteFalso({"fable-5-2": [ErroTransitorio("529"), ErroTransitorio("529")],
-                                "opus-5-5": [self.ok()]})
+        cliente = ClienteFalso({"fable-5-2": [ErroTransitorio("529", incerto=False)] * 2, "opus-5-5": [self.ok()]})
         r = self.chamar(self.pedido(), cliente)
         self.assertEqual(r.modelo.chave, "opus-5-5")
         self.assertEqual(self.resultados(), [("fable-5-2", "transitorio"), ("fable-5-2", "transitorio"),
-                                             ("fable-5-2", "troca"), ("opus-5-5", "ok")])
-        self.assertIn("fable-5-2 -> opus-5-5", self.livro.registros()[2].detalhe)
+                                             ("opus-5-5", "ok")])
+        self.assertEqual(r.motivos, ("fable-5-2: erro transitório: 529",))
 
     def test_retry_after_longo_vai_direto_ao_substituto(self):
-        cliente = ClienteFalso({"fable-5-2": [ErroTransitorio("429", retry_after=3600)], "opus-5-5": [self.ok()]})
+        cliente = ClienteFalso({"fable-5-2": [ErroTransitorio("429", retry_after=3600, incerto=False)],
+                                "opus-5-5": [self.ok()]})
         r = self.chamar(self.pedido(), cliente)
         self.assertEqual(r.modelo.chave, "opus-5-5")
         self.assertEqual(self.esperas, [])
@@ -366,15 +391,21 @@ class TestChamada(Base):
     def test_recusa_cobrada_entra_no_gasto(self):
         cliente = ClienteFalso({"fable-5-2": [Recusa("cyber", Uso(1_000, 0)), self.ok()]})
         self.chamar(self.pedido(), cliente)
-        recusa = self.livro.registros()[0]
+        recusa = self.liquidacoes()[0]
         self.assertEqual((recusa.resultado, recusa.custo_usd), ("recusa", Decimal("0.008000")))
+
+    def test_recusa_sem_uso_conta_o_maximo(self):
+        cliente = ClienteFalso({"fable-5-2": [Recusa("cyber"), self.ok()]})
+        self.chamar(self.pedido(), cliente)
+        recusa = self.liquidacoes()[0]
+        self.assertEqual((recusa.resultado, recusa.custo_usd), ("incerto", Decimal("0.800000")))
 
     def test_saida_fora_do_schema_nunca_e_consertada(self):
         ruim = Resposta({"ok": "sim"}, Uso(1_000, 500))
         cliente = ClienteFalso({"fable-5-2": [ruim, ruim], "opus-5-5": [self.ok()]})
         r = self.chamar(self.pedido(schema=SCHEMA), cliente)
         self.assertEqual((r.modelo.chave, r.saida), ("opus-5-5", {"ok": True}))
-        invalidas = [x for x in self.livro.registros() if x.resultado == "saida_invalida"]
+        invalidas = [x for x in self.liquidacoes() if x.resultado == "saida_invalida"]
         self.assertEqual(len(invalidas), 2)
         self.assertTrue(all(x.custo_usd > 0 for x in invalidas))  # a saída ruim também foi paga
 
@@ -383,14 +414,17 @@ class TestChamada(Base):
         with self.assertRaises(PermissionError):
             self.chamar(self.pedido(), cliente)
         self.assertEqual([c[0] for c in cliente.chamadas], ["fable-5-2"])
-        self.assertEqual(self.resultados(), [("fable-5-2", "erro")])
+        # Erro inesperado: o pedido pode ter chegado ao fornecedor, então conta o máximo.
+        self.assertEqual(self.resultados(), [("fable-5-2", "incerto")])
+        self.assertEqual(self.liquidacoes()[0].custo_usd, Decimal("0.800000"))
+        self.assertIn("erro: PermissionError", self.liquidacoes()[0].detalhe)
 
     def test_ninguem_atende_precisa_humano_com_o_motivo_de_cada_um(self):
         modelos = ('[modelos.a]\nfornecedor = "anthropic"\nid = "a"\ncontexto = 100000\n'
                    f'preco = {{ entrada = 1, saida = 2, {CONFERIDO} }}\n'
                    '[modelos.b]\nfornecedor = "google"\nid = "b"\ncontexto = 100000\n')
         rota = _rota('[papeis.p]\ncandidatos = ["a", "b"]\n', modelos)
-        cliente = ClienteFalso({"a": [ErroTransitorio("529"), ErroTransitorio("529")]})
+        cliente = ClienteFalso({"a": [ErroTransitorio("529", incerto=False)] * 2})
         with self.assertRaises(PrecisaHumano) as ctx:
             self.chamar(self.pedido("p"), cliente, rota=rota)
         motivos = " | ".join(ctx.exception.motivos)
@@ -398,13 +432,12 @@ class TestChamada(Base):
         self.assertIn("a: erro transitório", motivos)
 
     def test_triagem_passa_pelos_tres_antes_do_humano(self):
-        falha = [ErroTransitorio("529"), ErroTransitorio("529")]
+        falha = [ErroTransitorio("529", incerto=False)] * 2
         cliente = ClienteFalso({"haiku-5-5": list(falha), "gemini-3-8-flash": list(falha),
-                                "grok-4-3": [ErroTransitorio("503"), self.ok()]})
+                                "grok-4-3": [ErroTransitorio("503", incerto=False), self.ok()]})
         r = self.chamar(self.pedido("triagem", max_saida=1_000), cliente)
         self.assertEqual(r.modelo.chave, "grok-4-3")
-        self.assertEqual([x for x in self.resultados() if x[1] == "troca"],
-                         [("haiku-5-5", "troca"), ("gemini-3-8-flash", "troca")])
+        self.assertEqual([m.split(":")[0] for m in r.motivos], ["haiku-5-5", "gemini-3-8-flash"])
 
     def test_custo_real_acima_do_maximo_para_tudo(self):
         enorme = Resposta({"ok": True}, Uso(100_000, 500))  # declarou 10 mil de entrada; veio 100 mil
@@ -412,7 +445,7 @@ class TestChamada(Base):
         with self.assertRaisesRegex(custo.ErroCusto, "acima do máximo"):
             self.chamar(self.pedido(), cliente)
         self.assertEqual(len(cliente.chamadas), 1)
-        ultimo = self.livro.registros()[-1]
+        ultimo = self.liquidacoes()[-1]
         self.assertEqual((ultimo.resultado, ultimo.custo_usd), ("acima_do_maximo", Decimal("0.820000")))
 
     def test_fornecedor_sem_cliente_e_pulado_com_o_motivo(self):
@@ -424,41 +457,43 @@ class TestChamada(Base):
         with self.assertRaises(PrecisaHumano) as ctx:
             self.chamar(self.pedido("revisor_de_claude", fornecedor_autor="anthropic"), cliente)
         self.assertIn("gemini-4-argon: sem cliente para o fornecedor google", ctx.exception.motivos)
-        self.assertEqual(self.livro.registros()[1:], [])  # ninguém foi chamado
+        self.assertEqual(self.resultados()[1:], [])  # ninguém foi chamado
 
     def test_contagem_do_fornecedor_decide_o_limite_do_contexto(self):
         # A estimativa (10 mil) cabia; a contagem do Fable (800 mil) passa de 70% de 1 milhão.
         cliente = ClienteFalso({"opus-5-5": [self.ok()]}, contagens={"fable-5-2": 800_000})
         r = self.chamar(self.pedido(), cliente)
         self.assertEqual(r.modelo.chave, "opus-5-5")
-        troca = self.livro.registros()[0]
-        self.assertEqual((troca.modelo, troca.resultado), ("fable-5-2", "troca"))
-        self.assertIn("800000 tokens pela contagem do fornecedor", troca.detalhe)
+        self.assertIn("800000 tokens pela contagem do fornecedor", r.motivos[0])
+        self.assertEqual(self.resultados(), [("opus-5-5", "ok")])  # o Fable nem reservou
         self.assertEqual(cliente.chamadas, [("opus-5-5", 16_000)])
 
     def test_contagem_do_fornecedor_entra_no_custo_maximo(self):
         self.gasto_previo("3.60")
-        # Com a estimativa: 0,08 + 0,64 = 0,72 caberia. Com a contagem: 0,80 + 0,64 = 1,44 passa de 5.
+        # Com a estimativa: 0,16 + 0,64 = 0,80 caberia. Com a contagem: 1,60 + 0,64 = 2,24 passa de 5.
         cliente = ClienteFalso({"fable-5-2": [self.ok()]}, contagens={"fable-5-2": 100_000})
         with self.assertRaises(TetoAtingido):
             self.chamar(self.pedido(), cliente)
         self.assertEqual(cliente.chamadas, [])
 
     def test_conta_uma_vez_por_modelo_e_erro_na_contagem_e_transitorio(self):
-        cliente = ClienteFalso({"fable-5-2": [ErroTransitorio("529"), self.ok()]})
+        cliente = ClienteFalso({"fable-5-2": [ErroTransitorio("529", incerto=False), self.ok()]})
         self.chamar(self.pedido(), cliente)
         self.assertEqual(cliente.contados, ["fable-5-2"])
         cliente = ClienteFalso({"fable-5-2": [self.ok()]}, contagens={"fable-5-2": [ErroTransitorio("529"), 1_000]})
-        self.chamar(self.pedido(), cliente)
+        self.chamar(self.pedido(tarefa="t2"), cliente)
         self.assertEqual(cliente.contados, ["fable-5-2", "fable-5-2"])
         self.assertEqual(len(cliente.chamadas), 1)
 
-    def test_resposta_que_parou_no_meio_entra_no_gasto(self):
+    def test_resposta_que_parou_no_meio_conta_o_maximo(self):
+        # O uso que chegou (1000 e 200) não é o que foi cobrado: o resto da resposta se perdeu.
         parcial = ErroTransitorio("overloaded no meio", uso=Uso(1_000, 200))
         cliente = ClienteFalso({"fable-5-2": [parcial, self.ok()]})
         self.chamar(self.pedido(), cliente)
-        transitorio = self.livro.registros()[0]
-        self.assertEqual((transitorio.resultado, transitorio.custo_usd), ("transitorio", Decimal("0.016000")))
+        incerta = self.liquidacoes()[0]
+        self.assertEqual((incerta.resultado, incerta.custo_usd), ("incerto", Decimal("0.800000")))
+        self.assertEqual((incerta.entrada, incerta.saida), (1_000, 200))
+        self.assertIn("transitorio: overloaded no meio; uso parcial", incerta.detalhe)
 
     def test_saida_truncada_para_tudo_e_cobra(self):
         cliente = ClienteFalso({"fable-5-2": [SaidaTruncada("max_tokens", Uso(1_000, 16_000))],
@@ -466,20 +501,23 @@ class TestChamada(Base):
         with self.assertRaises(SaidaTruncada):
             self.chamar(self.pedido(), cliente)
         self.assertEqual(cliente.chamadas, [("fable-5-2", 16_000)])
-        ultimo = self.livro.registros()[-1]
+        ultimo = self.liquidacoes()[-1]
         self.assertEqual((ultimo.resultado, ultimo.custo_usd), ("truncada", Decimal("0.648000")))
 
     def test_papel_de_agente_nao_e_chamada_direta(self):
         with self.assertRaises(ErroRoteamento):
             self.chamar(self.pedido("implementador_a"), ClienteFalso({}))
 
-    def test_cada_linha_do_log_tem_os_campos_do_adr(self):
+    def test_cada_linha_do_livro_tem_os_campos_do_adr(self):
         self.chamar(self.pedido(), ClienteFalso({"fable-5-2": [self.ok()]}))
-        linha = json.loads(self.livro.caminho.read_text(encoding="utf-8").splitlines()[0])
-        for campo in ("papel", "fornecedor", "modelo", "entrada", "saida", "cache_leitura", "custo_usd",
-                      "duracao_s", "tarefa", "sha", "resultado"):
-            self.assertIn(campo, linha)
-        self.assertEqual(date.fromisoformat(linha["em"][:10]), AGORA.date())
+        abertura, reserva, liquidacao = [json.loads(x) for x in self.arquivo.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual((abertura["tipo"], abertura["mes"]), ("abertura", "2026-11"))
+        self.assertEqual(set(reserva), {"tipo", "id", "em", "tarefa", "tarefa_desde", "papel", "fornecedor", "modelo",
+                                        "tentativa", "maximo_usd", "sha"})
+        self.assertEqual(set(liquidacao), {"tipo", "id", "em", "resultado", "entrada", "saida", "cache_leitura",
+                                           "cache_escrita", "custo_usd", "duracao_s", "detalhe"})
+        self.assertEqual(reserva["id"], liquidacao["id"])
+        self.assertEqual(date.fromisoformat(reserva["em"][:10]), AGORA.date())
 
 
 class TestLinhaDeComando(unittest.TestCase):
