@@ -38,6 +38,7 @@ python -m fabrica conferir <projeto>        # falha se .fabrica/ foi editada à 
 python -m fabrica classe <projeto> --base origin/main --declarada B
 python -m fabrica autoria . --intervalo origin/main..HEAD --pessoa <e-mail>
 python -m fabrica termos . --intervalo origin/main..HEAD   # lista em $TERMOS_PROIBIDOS
+python -m fabrica pre-push --atual   # o mesmo, sobre a branch atual inteira; lista fora do repositório
 python -m fabrica espelho conferir .        # falha se alguma tradução em en/ ficou para trás
 python -m fabrica espelho carimbar . <arquivo.md>   # grava o hash depois de atualizar a tradução
 python -m fabrica dossie conferir <dossie.json> --portao   # regras e portão da descoberta
@@ -48,6 +49,11 @@ python -m fabrica contrato anthropic        # chamada real e mínima à API (pre
 
 Verificação local: `scripts/verificar` (ruff, instalado por `.github/requisitos-ci.txt`, e conferência do
 espelho `en/`) e `scripts/testar`.
+
+Termos proibidos antes do push: o check da CI chega tarde num repositório público (o commit e a branch já
+estão visíveis). Uma vez por clone, `git config core.hooksPath ganchos` liga o gancho `ganchos/pre-push`,
+que confere o nome da branch, as mensagens e cada versão de cada arquivo que vai subir, e barra o push se
+achar um termo. A lista fica num arquivo fora do repositório, apontado por `FABRICA_TERMOS_ARQUIVO`.
 
 ## CI
 
