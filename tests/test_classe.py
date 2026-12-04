@@ -137,6 +137,30 @@ class TestClasse(unittest.TestCase):
         self.assertEqual(self.c(m("docs/guia.md", "tests/test_b.py"), projeto_c), "B")
         self.assertEqual(self.c(m("docs/guia.md"), projeto_c), "C")
 
+    def test_pagina_md_publicada_com_classes_b(self):
+        # Achado da revisão do Codex no site: uma página Astro em .md caía em C, como documentação.
+        site = Projeto(nome="site", modo="desenvolvimento", camada="web-marketing",
+                       classe_a=("site/src/pages/privado/**",), classe_b=("site/src/pages/**",),
+                       classe_c=("site/src/pages/rascunhos/**",))
+        self.assertEqual(self.c(m("site/src/pages/aviso.md"), VAZIO), "C")  # sem a chave: o bug
+        self.assertEqual(self.c(m("site/src/pages/aviso.md"), site), "B")
+        self.assertEqual(self.c(m("site/src/Pages/aviso.md"), site), "B")  # sem diferenciar caixa
+        self.assertEqual(self.c(m("site/src/pages/rascunhos/x.md"), site), "B")  # o B do projeto vence o C dele
+        self.assertEqual(self.c(m("site/src/pages/privado/x.md"), site), "A")  # o A do projeto vence o B
+        self.assertEqual(self.c(m("site/src/pages/AGENTS.md"), site), "A")  # portão continua portão
+        self.assertEqual(self.c([Mudanca("D", "site/src/pages/aviso.md")], site), "B")
+        self.assertEqual(self.c([Mudanca("R", "docs/aviso.md", origem="site/src/pages/aviso.md")], site), "B")
+        self.assertEqual(self.c(m("docs/guia.md"), site), "C")
+
+    def test_classes_b_no_toml_chega_ao_calculo(self):
+        raiz = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (raiz / ".fabrica").mkdir()
+        (raiz / ".fabrica" / "projeto.toml").write_text(
+            'nome = "site"\nmodo = "desenvolvimento"\ncamada = "web-marketing"\n'
+            '[classes]\nb = ["site/src/pages/**"]\n', encoding="utf-8")
+        from fabrica import projeto
+        self.assertEqual(self.c(m("site/src/pages/aviso.md"), projeto.ler(raiz)), "B")
+
     def test_teste_em_caminho_a_continua_a(self):
         self.assertEqual(self.c(m("src/publicacao/test_linkedin.py")), "A")
 
