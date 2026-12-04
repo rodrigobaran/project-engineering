@@ -264,7 +264,10 @@ def mudancas_do_diff(raiz: Path, base: str) -> list[Mudanca]:
     # Bytes, não texto: em modo texto o Python troca \r e \r\n dos nomes por \n, e um caminho A com \r no nome
     # deixaria de casar o próprio padrão. surrogateescape: um nome que não é UTF-8 não derruba o cálculo nem é
     # trocado por outro.
-    r = subprocess.run(comando, capture_output=True, check=False)
+    try:
+        r = subprocess.run(comando, capture_output=True, check=False)
+    except OSError as e:
+        raise ErroClasse(f"o git não pôde ser executado: {e}") from e
     if r.returncode != 0:
         raise ErroClasse(f"git diff falhou ({r.returncode}): {r.stderr.decode('utf-8', 'replace').strip()}")
     return ler_name_status(r.stdout.decode("utf-8", "surrogateescape"))

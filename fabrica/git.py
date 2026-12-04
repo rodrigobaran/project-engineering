@@ -16,8 +16,11 @@ class ErroGit(RuntimeError):
 
 def rodar(raiz: Path, *args: str) -> str:
     comando = ["git", "-C", str(raiz), "-c", "color.ui=never", "-c", "log.showSignature=false", *args]
-    r = subprocess.run(comando, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape",
-                       check=False)
+    try:
+        r = subprocess.run(comando, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape",
+                           check=False)
+    except OSError as e:  # git fora do PATH, ou sem permissão para rodar
+        raise ErroGit(f"o git não pôde ser executado: {e}") from e
     if r.returncode != 0:
         raise ErroGit(f"git {args[0]} falhou ({r.returncode}): {r.stderr.strip()}")
     return r.stdout
@@ -47,9 +50,16 @@ def objetos(raiz: Path, shas: list[str]) -> dict[str, bytes]:
     return lidos
 
 
+def _sem_git(comando: list[str], **opcoes) -> subprocess.CompletedProcess:
+    """`subprocess.run` com o git fora do PATH virando ErroGit, como em `rodar`: código 2 com motivo."""
+    try:
+        return subprocess.run(comando, capture_output=True, check=False, **opcoes)
+    except OSError as e:
+        raise ErroGit(f"o git não pôde ser executado: {e}") from e
+
+
 def existe_commit(raiz: Path, revisao: str) -> bool:
-    r = subprocess.run(["git", "-C", str(raiz), "cat-file", "-e", f"{revisao}^{{commit}}"],
-                       capture_output=True, check=False)
+    r = _sem_git(["git", "-C", str(raiz), "cat-file", "-e", f"{revisao}^{{commit}}"])
     return r.returncode == 0
 
 
@@ -57,8 +67,8 @@ def _um_commit(raiz: Path, revisao: str, papel: str) -> str:
     """O SHA de um commit só. Uma expressão do git (`HEAD^!`, `^x`, `a...b`) que seleciona outra coisa é erro: no
     lugar do topo, ela cortaria os ancestrais da conferência. A mensagem cita a revisão, para ser legível; o
     comando `termos` oculta a mensagem inteira quando ela tem um termo proibido."""
-    r = subprocess.run(["git", "-C", str(raiz), "rev-parse", "--verify", "--quiet", "--end-of-options",
-                        f"{revisao}^{{commit}}"], capture_output=True, text=True, check=False)
+    r = _sem_git(["git", "-C", str(raiz), "rev-parse", "--verify", "--quiet", "--end-of-options",
+                  f"{revisao}^{{commit}}"], text=True)
     sha = r.stdout.strip()
     if r.returncode != 0 or not _SHA.fullmatch(sha):
         raise ErroGit(f"o {papel} do intervalo ({revisao!r}) não é um commit deste repositório")

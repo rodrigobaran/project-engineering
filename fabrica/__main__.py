@@ -19,12 +19,18 @@
 
 Em `classe`, <projeto> é a raiz do repositório. Com --arquivos, cada arquivo conta como modificado:
 remoções e renames só aparecem com --base.
+
+Código de saída, igual em todo comando: 0 passou; 1 o check achou problema (deriva, violação, classe acima
+da declarada); 2 o comando não conseguiu conferir (argumento, arquivo ou git ausente, configuração ilegível,
+erro inesperado). A CI trata 1 e 2 como falha, mas só o 1 é um achado. Caractere que o terminal não
+consegue mostrar vira `?`, em vez de derrubar o comando.
 """
 from __future__ import annotations
 
 import argparse
 import os
 import sys
+import traceback
 from pathlib import Path
 
 from . import autoria, classe, dossie, envio, espelho, git, preco, projeto, roteamento, sincronizar, termos
@@ -33,7 +39,10 @@ from .padroes import normalizar
 
 def _mostravel(caminho: str) -> str:
     """Nome de arquivo que não é UTF-8 vira texto imprimível em vez de derrubar a saída."""
-    return caminho.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    try:
+        return caminho.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    except UnicodeEncodeError:  # surrogate isolado fora do surrogateescape (U+D800 vindo do argv no Windows)
+        return caminho.encode("utf-8", "replace").decode("utf-8")
 
 
 def _classe(a: argparse.Namespace) -> int:
@@ -58,7 +67,7 @@ def _autoria(a: argparse.Namespace) -> int:
     if not commits:
         print(f"N11: o intervalo {_mostravel(a.intervalo)} não tem nenhum commit; nada foi conferido. "
               "Confira a base do intervalo.")
-        return 1
+        return 2  # nada foi conferido: é "não conseguiu conferir", não "achou problema"
     violacoes = autoria.conferir(commits, a.pessoa)
     for v in violacoes:
         print(f"[N11] {v.sha}: {_mostravel(v.motivo)}")
@@ -239,6 +248,33 @@ def _roteamento(a: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        codigo = _executar(argv)
+    except SystemExit:  # o argparse sai sozinho (--help, argumento inválido): o flush do fim vale também
+        if not _descarregar():
+            raise SystemExit(2) from None
+        raise
+    return codigo if _descarregar() else 2
+
+
+def _descarregar() -> bool:
+    """A saída redirecionada guarda o texto num buffer: o disco cheio só aparece aqui, no fim. Sem isto, o
+    encerramento do Python tentaria de novo e sairia com 120. O texto que não coube se perde (o Python ainda
+    avisa disso ao descartá-lo); False diz que a saída não é confiável, e o código vira 2."""
+    ok = True
+    for nome in ("stdout", "stderr"):
+        fluxo = getattr(sys, nome)
+        try:
+            if fluxo is not None and not fluxo.closed:
+                fluxo.flush()
+        except (ValueError, OSError) as e:
+            setattr(sys, nome, None)
+            _avisar(f"erro: a saída ({nome}) não pôde ser escrita: {e}")
+            ok = False
+    return ok
+
+
+def _executar(argv: list[str] | None) -> int:
     ap = argparse.ArgumentParser(prog="fabrica")
     sub = ap.add_subparsers(dest="comando", required=True)
 
@@ -297,7 +333,16 @@ def main(argv: list[str] | None = None) -> int:
     ct = sub.add_parser("contrato", help="chamada real e mínima à API do fornecedor (gasta menos de US$ 0,001)")
     ct.add_argument("fornecedor", choices=("anthropic",))
 
-    a = ap.parse_args(argv)
+    try:
+        for fluxo in (sys.stdout, sys.stderr):  # no Windows, a saída redirecionada é cp1252
+            if hasattr(fluxo, "reconfigure"):
+                fluxo.reconfigure(errors="replace")
+    except (ValueError, OSError):  # saída fechada: não há onde escrever o erro
+        return 2
+    try:
+        a = ap.parse_args(argv)  # argumento inválido: o argparse sai com 2 (SystemExit passa direto)
+    except (ValueError, OSError):  # --help com a saída fechada
+        return 2
     try:
         if a.comando == "sincronizar":
             escritos = sincronizar.sincronizar(a.projeto)
@@ -332,9 +377,26 @@ def main(argv: list[str] | None = None) -> int:
         print("OK: .fabrica/ igual à versão registrada")
         return 0
     except (projeto.ErroProjeto, sincronizar.ErroSincronizacao, classe.ErroClasse, git.ErroGit,
-            termos.ErroTermos, espelho.ErroEspelho, dossie.ErroDossie, preco.ErroPreco, ValueError) as e:
-        print(f"erro: {e}", file=sys.stderr)
+            termos.ErroTermos, espelho.ErroEspelho, dossie.ErroDossie, preco.ErroPreco, ValueError, OSError) as e:
+        _avisar(f"erro: {_mostravel(str(e))}")
         return 2
+    except Exception as e:  # nunca 1: o 1 quer dizer que o check achou problema
+        _avisar(None)
+        _avisar(f"erro inesperado: {type(e).__name__}")
+        return 2
+
+
+def _avisar(texto: str | None) -> None:
+    """Escreve no stderr; None escreve o traceback. Com o stderr fechado, não há onde: o código 2 basta."""
+    if sys.stderr is None:
+        return
+    try:
+        if texto is None:
+            traceback.print_exc(file=sys.stderr)
+        else:
+            print(texto, file=sys.stderr)
+    except (ValueError, OSError):
+        pass
 
 
 if __name__ == "__main__":
