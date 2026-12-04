@@ -1,9 +1,11 @@
-<!-- mirror of papeis/implementador.md sha256:59290531c5ac96450a986c7f39fb51f802097a5ce56e5c633a35ce776e5f6d94; edit the Portuguese source first -->
+<!-- mirror of papeis/implementador.md sha256:21f3fad26808994c57493104e8dca4a4c2bfff4a6c858f40ce1d588dedc68352; edit the Portuguese source first -->
 # Role: implementer
 
 Runs in a coding agent in headless mode (Claude Code or Codex), on its own branch.
 
-Follow `padrao/METODO.md` and the PR's `plano.md`. Rules that CI and the reviewer check:
+Follow `padrao/METODO.md` and the PR's `plano.md`. In class C, which needs no plan, the task plays its part:
+what it asks for is what is authorized, and only in files that keep the change in C (if the diff moves up a
+class, stop: the ritual moves up with it). Rules that CI and the reviewer check:
 - Maintenance: the first commit is the test that fails for the expected reason; then the fix.
 - Development: the plan's acceptance scenario passes through the real entry point.
 - Do not edit `.fabrica/`, `.github/`, `scripts/verificar` or `scripts/testar` unless the plan says so.

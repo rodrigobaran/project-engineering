@@ -1,4 +1,4 @@
-<!-- mirror of camadas/web-marketing.md sha256:1020b49f968f6d20b6a0cd03ed7090e20596eeb6322271cde7b482cd9315477b; edit the Portuguese source first -->
+<!-- mirror of camadas/web-marketing.md sha256:616c44a992c7f56b34f46159722dfb1f990085e5cda67d4173ea16faee887598; edit the Portuguese source first -->
 # Layer: web and marketing
 
 For systems that generate content and publish to external channels (website, social networks).
@@ -27,4 +27,7 @@ perfect code.
 - Nothing is published without a recorded approval (who, when, which version of the text). In any phase.
 - Social network credentials live only in the publishing service, never in the environment of the agent that writes code.
 - Content sources are read, never written.
+- The folders of the content the site publishes go in `classes.b` of `projeto.toml` (in Astro, `src/pages/`
+  and `src/content/`; in Hugo, `content/`). Without it, a `.md` page counts as documentation and falls in C,
+  with almost no review.
 - Generated text is product: it is evaluated by sampling (a 1 to 5 score from the project owner), with a metric separate from the factory's.

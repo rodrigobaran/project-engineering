@@ -26,4 +26,7 @@ código perfeito.
 - Nada é publicado sem aprovação registrada (quem, quando, qual versão do texto). Em nenhuma fase.
 - Credenciais de rede social ficam só no serviço de publicação, nunca no ambiente do agente que escreve código.
 - Fontes de conteúdo são lidas, nunca escritas.
+- As pastas do conteúdo que o site publica vão em `classes.b` do `projeto.toml` (no Astro, `src/pages/` e
+  `src/content/`; no Hugo, `content/`). Sem isso, uma página `.md` conta como documentação e cai em C,
+  quase sem revisão.
 - Texto gerado é produto: é avaliado por amostra (nota de 1 a 5 do responsável pelo projeto), com métrica separada da fábrica.

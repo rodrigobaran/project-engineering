@@ -186,7 +186,8 @@ class Resultado:
 
 
 def _classe_do_caminho(caminho: str, projeto: Projeto) -> tuple[str, str]:
-    """A ordem é a precedência: portão, gatilho de ADR, caminho A do projeto, teste (nunca C), C, B."""
+    """A ordem é a precedência: portão, gatilho de ADR, caminho A do projeto, teste (nunca C), caminho B do
+    projeto, C, B."""
     if casa_algum(caminho, PORTOES, ignorar_caixa=True):
         return "A", "caminho de portão"
     if casa_algum(caminho, GATILHOS_ADR, ignorar_caixa=True):
@@ -195,6 +196,9 @@ def _classe_do_caminho(caminho: str, projeto: Projeto) -> tuple[str, str]:
         return "A", "caminho A do projeto"
     if _eh_teste(caminho):
         return "B", "edita arquivo de teste (nunca é C)"
+    # Uma página .md que o site publica não é documentação. Sem diferenciar caixa, como o A: na dúvida, para cima.
+    if casa_algum(caminho, projeto.classe_b, ignorar_caixa=True):
+        return "B", "caminho B do projeto (o produto publica ou usa)"
     if casa_algum(caminho, C_PADRAO + projeto.classe_c):
         return "C", "documentação ou caminho C do projeto"
     return "B", "muda código fora dos caminhos A"
