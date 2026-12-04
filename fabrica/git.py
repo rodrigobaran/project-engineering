@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 _SHA_NULO = re.compile(r"0{40}|0{64}")
+_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
 class ErroGit(RuntimeError):
@@ -45,16 +47,51 @@ def objetos(raiz: Path, shas: list[str]) -> dict[str, bytes]:
     return lidos
 
 
-def revisoes(intervalo: str) -> list[str]:
+def existe_commit(raiz: Path, revisao: str) -> bool:
+    r = subprocess.run(["git", "-C", str(raiz), "cat-file", "-e", f"{revisao}^{{commit}}"],
+                       capture_output=True, check=False)
+    return r.returncode == 0
+
+
+def _um_commit(raiz: Path, revisao: str, papel: str) -> str:
+    """O SHA de um commit só. Uma expressão do git (`HEAD^!`, `^x`, `a...b`) que seleciona outra coisa é erro: no
+    lugar do topo, ela cortaria os ancestrais da conferência. A mensagem cita a revisão, para ser legível; o
+    comando `termos` oculta a mensagem inteira quando ela tem um termo proibido."""
+    r = subprocess.run(["git", "-C", str(raiz), "rev-parse", "--verify", "--quiet", "--end-of-options",
+                        f"{revisao}^{{commit}}"], capture_output=True, text=True, check=False)
+    sha = r.stdout.strip()
+    if r.returncode != 0 or not _SHA.fullmatch(sha):
+        raise ErroGit(f"o {papel} do intervalo ({revisao!r}) não é um commit deste repositório")
+    return sha
+
+
+def revisoes(intervalo: str, raiz: Path | None = None) -> list[str]:
     """Converte `BASE..HEAD` em argumentos de `git rev-list`/`git log`.
 
     No push que cria uma branch, o GitHub manda BASE = 000...0; nesse caso vale todo o histórico de HEAD.
+    Num push forçado, BASE é o SHA de um commit que saiu do histórico e não vem no checkout. Com `raiz`, um
+    SHA que não existe ali também vale como todo o histórico de HEAD: o check confere mais, nunca menos.
+    Uma base por nome (`origin/mian`) que não existe continua erro: é digitação, não push forçado.
+    Com `raiz`, a base e o topo viram SHAs de um commit só, e o resultado só tem SHAs.
     """
     if intervalo.startswith("-"):
         raise ErroGit(f"intervalo inválido: {intervalo!r}")
     base, sep, topo = intervalo.partition("..")
-    if not sep or not base or not topo or topo.startswith("."):
+    if not sep or not base or not topo or topo.startswith((".", "-")):  # `-x` viraria opção do git
         raise ErroGit(f"intervalo precisa ser BASE..HEAD: {intervalo!r}")
+    if raiz is not None:
+        topo = _um_commit(raiz, topo, "topo")
     if _SHA_NULO.fullmatch(base):
         return [topo]
+    if raiz is not None and _SHA.fullmatch(base) and not existe_commit(raiz, base):
+        # Num clone raso, a base também "não existe", mas o histórico de HEAD está cortado: alargar
+        # conferiria menos commits, não mais. Aí o certo é falhar e pedir o histórico inteiro.
+        if rodar(raiz, "rev-parse", "--is-shallow-repository").strip() == "true":
+            raise ErroGit(f"a base {base} não está neste clone raso; faça o checkout com fetch-depth: 0")
+        # Só a base, que é um SHA: o topo pode ser o nome de uma branch, e o nome pode ter um termo proibido.
+        print(f"aviso: a base {base} não existe neste repositório (push forçado?); "
+              "conferindo todo o histórico do topo", file=sys.stderr)
+        return [topo]
+    if raiz is not None:
+        base = _um_commit(raiz, base, "base")
     return [f"{base}..{topo}"]

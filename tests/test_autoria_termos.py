@@ -378,6 +378,76 @@ class TestRepositorioReal(unittest.TestCase):
         codigo, saida = self.rodar("termos", str(self.raiz), env={"TERMOS_PROIBIDOS": "inexistente\n"})
         self.assertEqual(codigo, 0, saida)
 
+    # Push forçado: o `before` do evento é um commit que saiu do histórico e não vem no checkout.
+    BASE_QUE_SUMIU = "1" * 40
+
+    def test_revisoes_com_raiz_so_alarga_quando_a_base_nao_existe(self):
+        topo = subprocess.run(["git", "-C", str(self.raiz), "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+        self.assertEqual(git.revisoes(f"{self.base}..HEAD", self.raiz), [f"{self.base}..{topo}"])
+        with redirect_stderr(StringIO()) as erro:
+            self.assertEqual(git.revisoes(f"{self.BASE_QUE_SUMIU}..HEAD", self.raiz), [topo])
+        self.assertIn("não existe", erro.getvalue())
+
+    def test_aviso_do_push_forcado_nao_mostra_o_topo(self):
+        # O topo pode ser refs/heads/<termo>: o aviso sai antes da ocultação dos termos.
+        _git(self.raiz, "branch", "padaria-sigilosa")
+        with redirect_stderr(StringIO()) as erro:
+            git.revisoes(f"{self.BASE_QUE_SUMIU}..refs/heads/padaria-sigilosa", self.raiz)
+        self.assertIn("não existe", erro.getvalue())
+        self.assertNotIn("sigilosa", erro.getvalue())
+
+    def test_topo_com_hifen_e_erro_mesmo_com_base_ausente(self):
+        # Sem isto, `<sha que sumiu>..--max-count=1` viraria a opção --max-count=1 e conferiria só um commit.
+        for intervalo in (f"{self.BASE_QUE_SUMIU}..--max-count=1", f"{self.base}..-n1"):
+            with self.subTest(intervalo), self.assertRaises(git.ErroGit):
+                git.revisoes(intervalo, self.raiz)
+
+    def test_topo_que_nao_e_um_commit_so_e_erro(self):
+        # `HEAD^!` seleciona só o HEAD: no lugar do topo, cortaria os ancestrais da conferência.
+        _git(self.raiz, "commit", "-q", "--allow-empty", "-m",
+             "feat: b\n\nCo-Authored-By: Agente <agente@exemplo.invalid>")
+        _git(self.raiz, "commit", "-q", "--allow-empty", "-m", "feat: c")
+        for topo in ("HEAD^!", "^HEAD", "HEAD^@", f"{self.base}...HEAD", "HEAD:arquivo"):
+            for base in (self.BASE_QUE_SUMIU, self.base):
+                with self.subTest(base=base, topo=topo), redirect_stderr(StringIO()), \
+                        self.assertRaisesRegex(git.ErroGit, "não é um commit"):
+                    git.revisoes(f"{base}..{topo}", self.raiz)
+        codigo, saida = self.rodar("autoria", str(self.raiz), "--intervalo", f"{self.BASE_QUE_SUMIU}..HEAD^!",
+                                   "--pessoa", PESSOA)
+        self.assertNotEqual(codigo, 0, saida)
+
+    def test_base_por_nome_que_nao_existe_continua_erro(self):
+        # Digitação na base não vira "todo o histórico": o git falha e o check também.
+        with self.assertRaises(git.ErroGit):
+            autoria.ler_commits(self.raiz, "origin/mian..HEAD")
+
+    def test_clone_raso_com_base_ausente_falha_em_vez_de_conferir_menos(self):
+        (self.raiz / "a.txt").write_text("a\n", encoding="utf-8")
+        _git(self.raiz, "add", "a.txt")
+        _git(self.raiz, "commit", "-q", "-m", "feat: a")
+        raso = Path(self.tmp.name + "-raso")
+        subprocess.run(["git", "clone", "-q", "--depth", "1", self.raiz.as_uri(), str(raso)],
+                       check=True, capture_output=True)
+        self.addCleanup(shutil.rmtree, raso, ignore_errors=True)
+        with self.assertRaisesRegex(git.ErroGit, "raso"):
+            git.revisoes(f"{self.base}..HEAD", raso)
+
+    def test_push_forcado_autoria_confere_todo_o_historico(self):
+        _git(self.raiz, "commit", "-q", "--allow-empty", "-m",
+             "feat: b\n\nCo-Authored-By: Agente <agente@exemplo.invalid>")
+        codigo, saida = self.rodar("autoria", str(self.raiz), "--intervalo", f"{self.BASE_QUE_SUMIU}..HEAD",
+                                   "--pessoa", PESSOA)
+        self.assertEqual(codigo, 1, saida)
+        self.assertIn("Co-Authored-By", saida)
+
+    def test_push_forcado_termos_confere_as_mensagens(self):
+        _git(self.raiz, "commit", "-q", "--allow-empty", "-m", "chore: fala da Sigiloso Ltda")
+        codigo, saida = self.rodar("termos", str(self.raiz), "--intervalo", f"{self.BASE_QUE_SUMIU}..HEAD",
+                                   env={"TERMOS_PROIBIDOS": "sigiloso\n"})
+        self.assertEqual(codigo, 1, saida)
+        self.assertIn("mensagem do commit", saida)
+
 
 if __name__ == "__main__":
     unittest.main()

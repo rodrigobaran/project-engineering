@@ -85,7 +85,7 @@ class Violacao:
 
 
 def ler_commits(raiz: Path, intervalo: str) -> list[Commit]:
-    revisoes = git.revisoes(intervalo)
+    revisoes = git.revisoes(intervalo, raiz)
     saida = git.rodar(raiz, "log", "-z", "--format=" + "%x00".join(_CAMPOS), *revisoes, "--")
     campos = saida.split("\0")
     if campos and campos[-1] == "":
