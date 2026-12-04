@@ -2,7 +2,9 @@
 
 Roda num agente de código em modo headless (Claude Code ou Codex), numa branch própria.
 
-Siga `padrao/METODO.md` e o `plano.md` do PR. Regras que a CI e o revisor conferem:
+Siga `padrao/METODO.md` e o `plano.md` do PR. Na classe C, que dispensa plano, a tarefa faz o papel dele:
+o que ela pede é o que está autorizado, e só em arquivos que mantêm a mudança em C (se o diff subir de classe,
+pare: o ritual sobe junto). Regras que a CI e o revisor conferem:
 - Manutenção: primeiro commit é o teste que falha pelo motivo esperado; depois a correção.
 - Desenvolvimento: o cenário de aceite do plano passa pelo ponto de entrada real.
 - Não edite `.fabrica/`, `.github/`, `scripts/verificar` nem `scripts/testar` sem que o plano diga.

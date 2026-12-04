@@ -45,13 +45,15 @@ class TestProjeto(unittest.TestCase):
         with self.assertRaisesRegex(ErroProjeto, r"'classes\.A'"):
             self.ler(BASE + '[classes]\nA = ["src/**"]\n')
 
-    def test_classe_b_nao_se_declara(self):
+    def test_classe_b_do_projeto(self):
+        p = self.ler(BASE + '[classes]\nb = ["site/src/pages/**"]\n')
+        self.assertEqual((p.classe_a, p.classe_b, p.classe_c), ((), ("site/src/pages/**",), ()))
         with self.assertRaisesRegex(ErroProjeto, r"'classes\.b'"):
-            self.ler(BASE + '[classes]\nb = ["src/**"]\n')
+            self.ler(BASE + '[classes]\nb = "site/src/pages/**"\n')  # texto, não lista
 
     def test_sem_classes_continua_valido(self):
         p = self.ler(BASE)
-        self.assertEqual((p.classe_a, p.classe_c), ((), ()))
+        self.assertEqual((p.classe_a, p.classe_b, p.classe_c), ((), (), ()))
 
     def test_casos_parecidos(self):
         casos = {

@@ -36,13 +36,16 @@ Editar um arquivo de teste é B, e o revisor procura enfraquecimento, mesmo dent
 caminho C do projeto. **Remover ou mover** um arquivo de teste é A. Conta como teste o que o `unittest`
 descobre (`test*.py`), o que está em `tests/`, `test/`, `__tests__/` ou `e2e/`, e os nomes de teste de
 outras linguagens (`*_test.go`, `*.test.*`, `*.spec.*`, `spec/`, `*_spec.rb`). A precedência é: portão, gatilho de ADR, caminho A
-do projeto, teste, C, B.
+do projeto, teste, caminho B do projeto, C, B.
 
 Na dúvida, o cálculo erra para cima:
-- Padrões de A (portão, gatilho de ADR, caminho A do projeto) casam sem diferenciar maiúsculas, porque
-  no Windows e no macOS `agents.md` e `AGENTS.md` são o mesmo arquivo. Padrões de C diferenciam.
+- Padrões de A (portão, gatilho de ADR, caminho A do projeto) e o caminho B do projeto casam sem
+  diferenciar maiúsculas, porque no Windows e no macOS `agents.md` e `AGENTS.md` são o mesmo arquivo.
+  Padrões de C diferenciam.
 - Um rename conta a origem e o destino: mover um arquivo de um caminho A para `docs/` continua A.
 - Um nome de arquivo com quebra de linha não escapa dos padrões: `**` atravessa a quebra.
 - Status do git que o cálculo não conhece é erro, não B.
-- Um `.md` que o produto usa em execução, como um prompt, não é documentação: declare a pasta em
-  `classes.a` do `projeto.toml`.
+- Um `.md` que o produto publica ou usa em execução não é documentação. Declare a pasta em `classes.b`
+  do `projeto.toml` (uma página ou um post do site) ou em `classes.a`, quando errar ali é grave (um
+  prompt, uma página que só o responsável aprova). O caminho B do projeto vence o C, inclusive o
+  `classes.c` do próprio projeto.
