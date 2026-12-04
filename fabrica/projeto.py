@@ -13,7 +13,7 @@ from pathlib import Path
 MODOS = ("desenvolvimento", "manutencao")
 ARQUIVO = Path(".fabrica") / "projeto.toml"
 CHAVES = ("nome", "modo", "camada", "classes")
-CHAVES_CLASSES = ("a", "c")  # B é o padrão: não se declara
+CHAVES_CLASSES = ("a", "b", "c")  # B é o padrão; `b` tira do C o que o produto publica ou usa (página .md)
 
 
 class ErroProjeto(ValueError):
@@ -35,6 +35,7 @@ class Projeto:
     modo: str
     camada: str
     classe_a: tuple[str, ...] = field(default_factory=tuple)
+    classe_b: tuple[str, ...] = field(default_factory=tuple)
     classe_c: tuple[str, ...] = field(default_factory=tuple)
 
 
@@ -70,5 +71,6 @@ def ler(raiz: Path) -> Projeto:
         modo=modo,
         camada=texto("camada"),
         classe_a=lista(classes, "a"),
+        classe_b=lista(classes, "b"),
         classe_c=lista(classes, "c"),
     )

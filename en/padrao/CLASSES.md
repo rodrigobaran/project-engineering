@@ -1,4 +1,4 @@
-<!-- mirror of padrao/CLASSES.md sha256:2869d521888fef790b58dec51e58c27434a7c63035051a8ba8cf14fcf7c285d3; edit the Portuguese source first -->
+<!-- mirror of padrao/CLASSES.md sha256:ea971e7a1feb9d76386aaf733a98cdabfef2f29e1e3954cfcdba84e8dc14518a; edit the Portuguese source first -->
 # Risk classes
 
 The class decides whether Rodrigo is called in. That is why it is computed from the diff, by rule
@@ -38,13 +38,17 @@ Tests are never C: removing or weakening a test is the most common way for an ag
 Editing a test file is B, and the reviewer looks for weakening, even inside `docs/` or a C path of the
 project. **Removing or moving** a test file is A. A test is what `unittest` discovers (`test*.py`), what
 is in `tests/`, `test/`, `__tests__/` or `e2e/`, and other languages' test names (`*_test.go`, `*.test.*`,
-`*.spec.*`, `spec/`, `*_spec.rb`). The precedence is: gate, ADR trigger, the project's A path, test, C, B.
+`*.spec.*`, `spec/`, `*_spec.rb`). The precedence is: gate, ADR trigger, the project's A path, test, the
+project's B path, C, B.
 
 When in doubt, the computation errs upward:
-- A patterns (gate, ADR trigger, the project's A path) match case-insensitively, because
-  on Windows and macOS `agents.md` and `AGENTS.md` are the same file. C patterns are case-sensitive.
+- A patterns (gate, ADR trigger, the project's A path) and the project's B path match
+  case-insensitively, because on Windows and macOS `agents.md` and `AGENTS.md` are the same file.
+  C patterns are case-sensitive.
 - A rename counts both the source and the destination: moving a file from an A path to `docs/` stays A.
 - A file name with a line break does not escape the patterns: `**` crosses the break.
 - A git status the computation does not know is an error, not B.
-- A `.md` the product uses at runtime, such as a prompt, is not documentation: declare its folder in
-  `classes.a` of `projeto.toml`.
+- A `.md` the product publishes or uses at runtime is not documentation. Declare its folder in `classes.b`
+  of `projeto.toml` (a page or a post of the site) or in `classes.a`, when a mistake there is serious (a
+  prompt, a page only the owner approves). The project's B path wins over C, including the project's own
+  `classes.c`.
